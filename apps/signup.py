@@ -88,10 +88,10 @@ layout = html.Div(
 
             dbc.Modal(
                 [
-                    dbc.ModalHeader(dbc.ModalTitle('User Saved')),
-                    dbc.ModalBody('User has been saved', id='signup_confirmation'),
+                    dbc.ModalBody('User has been saved.', id='signup_confirmation',className="text-center fs-5"),
                     dbc.ModalFooter(
-                        dbc.Button('Okay', href='/')
+                        dbc.Button('Okay', href='/'),
+                        className="d-flex justify-content-center"
                     ),
                 ],
                 id='signup_modal',

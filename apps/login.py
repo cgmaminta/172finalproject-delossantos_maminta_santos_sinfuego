@@ -104,12 +104,10 @@ def login_toggle_password(n_clicks):
 )
 # >>> CHANGED: removed the currentuserid parameter to match the removed State
 def login_user(loginbtn, username, password):
-    ctx = callback_context
-    if not ctx.triggered or ctx.triggered[0]['prop_id'].split('.')[0] != 'login_loginbtn':
+    # n_clicks is None/0 when Dash fires the callback while drawing the page
+    if not loginbtn:
         raise PreventUpdate
 
-    # >>> CHANGED: no_update for the user id and url, so index.py doesn't
-    # re-render the login page and wipe the error message
     if not username or not password:
         return True, no_update, no_update
 

@@ -175,8 +175,23 @@ layout = html.Div(
                     xs=6,
                 ),
                 dbc.Col(
+                    [
+                        dbc.Label("Grade Level", className="fw-bold"),
+                        dcc.Dropdown(
+                            id="class_grade_filter",
+                            options=[{"label": "All Grades", "value": "all"}]
+                            + [{"label": f"Grade {g}", "value": g} for g in range(1, 7)],
+                            value="all",
+                            clearable=False,
+                            searchable=False,
+                        ),
+                    ],
+                    md=3,
+                    xs=6,
+                ),
+                dbc.Col(
                     html.Div(id="class_year_status", className="text-muted small"),
-                    md=6,
+                    md=3,
                     className="align-self-end pb-2",
                 ),
             ],
@@ -447,6 +462,7 @@ def end_academic_year(end_clicks, confirm_clicks, refresh_value):
         Input("class_modal_save_btn", "n_clicks"),
         Input("class_year_filter", "value"),
         Input("class_quarter_filter", "value"),
+        Input("class_grade_filter", "value"),
         Input("class_profile_refresh_store", "data"),
         Input({"type": "edit_class", "index": ALL}, "n_clicks"),
     ],
@@ -466,6 +482,7 @@ def manage_class_profiles(
     save_clicks,
     year_filter,
     quarter_filter,
+    grade_filter,
     refresh_value,
     edit_clicks,
     is_open,
@@ -663,6 +680,7 @@ def manage_class_profiles(
         WHERE COALESCE(sc.class_delete_ind, FALSE) = FALSE
           AND pc.semester LIKE %s
           {quarter_clause}
+          {grade_clause}
         GROUP BY
             sc.class_id, sc.grade_level, sc.student_section,
             pc.semester, t.teacher_name
@@ -674,8 +692,14 @@ def manage_class_profiles(
     else:
         quarter_clause = ""
 
+    if grade_filter and grade_filter != "all":
+        grade_clause = "AND sc.grade_level = %s"
+        params.append(int(grade_filter))
+    else:
+        grade_clause = ""
+
     df_classes = db.getDataFromDB(
-        sql_classes.format(quarter_clause=quarter_clause),
+        sql_classes.format(quarter_clause=quarter_clause, grade_clause=grade_clause),
         params,
         ["class_id", "grade_level", "student_section", "semester",
          "teacher_name", "student_count"],
@@ -683,7 +707,7 @@ def manage_class_profiles(
 
     if df_classes is None or df_classes.empty:
         empty_message = (
-            "No classes match the selected academic year and quarter."
+            "No classes match the selected filters."
             if not year_is_open
             else "No classes yet for this selection. Click 'Add a Class' to get started."
         )
