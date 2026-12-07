@@ -2,7 +2,7 @@ import hashlib
 
 
 import dash_bootstrap_components as dbc
-from dash import dcc, html, callback_context
+from dash import dcc, html, callback_context, no_update
 from dash.dependencies import Input, Output, State
 from dash.exceptions import PreventUpdate
 
@@ -82,90 +82,83 @@ def login_toggle_password(n_clicks):
         return 'text', 'bi bi-eye-slash'
     return 'password', 'bi bi-eye'
 
+
 @app.callback(
     [
+        # alert open?, alert text, logged-in user id, page to go to
         Output('login_alert', 'is_open'),
+        Output('login_alert', 'children'),
         Output('currentuserid', 'data'),
+        Output('url', 'pathname', allow_duplicate=True),
     ],
     [
-        Input('login_loginbtn', 'n_clicks'), # begin login query via button click
-        Input('sessionlogout', 'modified_timestamp'), # reset session userid to -1 if logged out
+        Input('login_loginbtn', 'n_clicks'),
     ],
     [
         State('login_username', 'value'),
-        State('login_password', 'value'),  
-        State('sessionlogout', 'data'),
-        State('currentuserid', 'data'),
-        State('url', 'pathname'),
-    ]
+        State('login_password', 'value'),
+    ],
+    prevent_initial_call=True,
 )
-def loginprocess(loginbtn, sessionlogout_time,
-                 
-                 username, password,
-                 sessionlogout, currentuserid,
-                 pathname):
-   
-    ctx = callback_context
-   
-    if ctx.triggered:
-        openalert = False
-        eventid = ctx.triggered[0]['prop_id'].split('.')[0]
-    else:
+def login_user(loginbtn, username, password):
+    # n_clicks is None/0 when Dash fires the callback while drawing the page
+    if not loginbtn:
         raise PreventUpdate
-   
-   
-    if eventid == 'login_loginbtn': # trigger for login process
-   
-        if loginbtn and username and password:
-            sql = """SELECT user_id
-            FROM users
-            WHERE
-                user_name = %s AND
-                user_password = %s AND
-                NOT user_delete_ind"""
-           
-            # we match the encrypted input to the encrypted password in the db
-            encrypt_string = lambda string: hashlib.sha256(string.encode('utf-8')).hexdigest()
-           
-            values = [username, encrypt_string(password)]
-            cols = ['userid']
+
+    wrong_msg = 'Incorrect username or password. Please check and try again.'
+
+    # >>> CHANGED: the four results are filled in below and returned ONCE at the
+    # bottom, so this function can never return None by accident.
+    # Order: alert_open, alert_text, userid, next_url
+    result = [True, wrong_msg, no_update, no_update]
+
+    if username and password:
+        encrypted_password = hashlib.sha256(password.encode('utf-8')).hexdigest()
+
+        # Also checks the employee roster: the account must be linked to an
+        # active employee record.
+        sql = """
+            SELECT u.user_id, COALESCE(t.employee_active, FALSE) AS active
+            FROM users u
+            LEFT JOIN teacher t ON t.employee_id = u.employee_id
+            WHERE u.user_name = %s
+              AND u.user_password = %s
+              AND NOT u.user_delete_ind
+        """
+        values = [username, encrypted_password]
+        cols = ['userid', 'active']
+
+        try:
             df = db.getDataFromDB(sql, values, cols)
-           
-            if df.shape[0]: # if query returns rows
-                currentuserid = df['userid'][0]
+        except Exception as exc:
+            # Shows the database problem on the page instead of failing silently
+            print('LOGIN QUERY ERROR:', exc)
+            df = None
+            result = [True, f'Could not check your login: {exc}', no_update, no_update]
+
+        if df is not None and df.shape[0]:
+            if bool(df['active'][0]):
+                # success: hide the alert, store the user id, go to the home page
+                result = [False, '', int(df['userid'][0]), '/home']
             else:
-                currentuserid = -1
-                openalert = True
-               
-    elif eventid == 'sessionlogout' and pathname == '/logout': # reset the userid if logged out
-        currentuserid = -1
-       
-    else:
-        raise PreventUpdate
-   
-    return [openalert, currentuserid]
+                result = [
+                    True,
+                    'Your account is not linked to an active employee record. '
+                    'Please contact the principal.',
+                    no_update,
+                    no_update,
+                ]
+
+    return result
 
 
-
-
+# Optional: hides the error again once the user starts typing.
+# Needs Dash 2.9 or newer for allow_duplicate. Delete this block if you don't want it.
 @app.callback(
-    [
-        Output('url', 'pathname'),
-    ],
-    [
-        Input('currentuserid', 'modified_timestamp'),
-    ],
-    [
-        State('currentuserid', 'data'),
-    ]
+    Output('login_alert', 'is_open', allow_duplicate=True),
+    Input('login_username', 'value'),
+    Input('login_password', 'value'),
+    prevent_initial_call=True,
 )
-def routelogin(logintime, userid):
-    ctx = callback_context
-    if ctx.triggered:
-        if userid > 0:
-            url = '/home'
-        else:
-            url = '/'
-    else:
-        raise PreventUpdate
-    return [url]
+def login_hide_alert(_u, _p):
+    return False

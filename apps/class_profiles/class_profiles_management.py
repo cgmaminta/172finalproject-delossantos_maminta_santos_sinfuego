@@ -1,3 +1,4 @@
+
 import json
 
 import dash_bootstrap_components as dbc
@@ -67,6 +68,7 @@ def get_or_create_cycle(school_year, quarter):
     )
 
     df = db.getDataFromDB(sql_find, [semester_label], ["cycle_id"])
+
     if df is None or df.empty:
         return None
 
@@ -76,12 +78,12 @@ def get_or_create_cycle(school_year, quarter):
 def get_triggered_component():
     """Return the ID of the component that triggered the current callback."""
     triggered = callback_context.triggered
+
     if not triggered:
         return None
 
     component_id = triggered[0]["prop_id"].rsplit(".", 1)[0]
 
-    # Pattern-matching IDs are serialized as JSON strings.
     if component_id.startswith("{"):
         try:
             return json.loads(component_id)
@@ -102,47 +104,30 @@ layout = html.Div(
         dcc.Store(id="pending_delete_class_id", data=None),
         dcc.Store(id="editing_class_id", data=None),
 
-        dbc.Row(
+        # Page heading
+        html.Div(
             [
-                dbc.Col(
-                    [
-                        html.H2("Class Profiles", className="fw-bold text-primary"),
-                        html.P(
-                            "Create and manage classes. Select a class to view its students.",
-                            className="text-muted",
-                        ),
-                    ],
-                    md=6,
+                html.H2(
+                    "Class Profiles",
+                    className="fw-bold text-primary",
                 ),
-                dbc.Col(
-                    [
-                        dbc.Button(
-                            "End Academic Year",
-                            id="end_year_btn",
-                            color="warning",
-                            outline=True,
-                            n_clicks=0,
-                            className="me-2",
-                        ),
-                        dbc.Button(
-                            "Add a Class",
-                            id="add_class_btn",
-                            color="success",
-                            n_clicks=0,
-                            disabled=False,
-                        ),
-                    ],
-                    md=6,
-                    className="text-md-end align-self-center",
+                html.P(
+                    "Create and manage classes. Select a class to view its students.",
+                    className="text-muted",
                 ),
             ],
             className="mb-3",
         ),
 
-        # Page-level alert (End Academic Year result, etc.)
-        dbc.Alert(id="class_page_alert", is_open=False, dismissable=True, duration=6000),
+        # Page-level alert
+        dbc.Alert(
+            id="class_page_alert",
+            is_open=False,
+            dismissable=True,
+            duration=6000,
+        ),
 
-        # Filters: academic year, then quarter
+        # Filters
         dbc.Row(
             [
                 dbc.Col(
@@ -164,8 +149,12 @@ layout = html.Div(
                         dbc.Label("Quarter", className="fw-bold"),
                         dcc.Dropdown(
                             id="class_quarter_filter",
-                            options=[{"label": "All Quarters", "value": "all"}]
-                            + [{"label": q, "value": q} for q in QUARTERS],
+                            options=[
+                                {"label": "All Quarters", "value": "all"}
+                            ] + [
+                                {"label": q, "value": q}
+                                for q in QUARTERS
+                            ],
                             value="all",
                             clearable=False,
                             searchable=False,
@@ -175,7 +164,10 @@ layout = html.Div(
                     xs=6,
                 ),
                 dbc.Col(
-                    html.Div(id="class_year_status", className="text-muted small"),
+                    html.Div(
+                        id="class_year_status",
+                        className="text-muted small",
+                    ),
                     md=6,
                     className="align-self-end pb-2",
                 ),
@@ -183,12 +175,50 @@ layout = html.Div(
             className="mb-3",
         ),
 
+        # Class list container.
+        # Buttons are now placed in the card header.
         dbc.Card(
             [
                 dbc.CardHeader(
-                    html.H5("List of Classes", className="m-0 fw-bold")
+                    dbc.Row(
+                        [
+                            dbc.Col(
+                                html.H5(
+                                    "List of Classes",
+                                    className="m-0 fw-bold",
+                                ),
+                                width="auto",
+                                className="align-self-center",
+                            ),
+                            dbc.Col(
+                                [
+                                    dbc.Button(
+                                        "End Academic Year",
+                                        id="end_year_btn",
+                                        color="warning",
+                                        outline=True,
+                                        n_clicks=0,
+                                        className="me-2",
+                                    ),
+                                    dbc.Button(
+                                        "Add a Class",
+                                        id="add_class_btn",
+                                        color="success",
+                                        n_clicks=0,
+                                        disabled=False,
+                                    ),
+                                ],
+                                width="auto",
+                                className="ms-auto text-end",
+                            ),
+                        ],
+                        className="align-items-center",
+                        justify="between",
+                    )
                 ),
-                dbc.CardBody(html.Div(id="class_list_container")),
+                dbc.CardBody(
+                    html.Div(id="class_list_container")
+                ),
             ],
             className="shadow-sm",
         ),
@@ -196,7 +226,12 @@ layout = html.Div(
         # Create / edit class modal
         dbc.Modal(
             [
-                dbc.ModalHeader(dbc.ModalTitle("Create a Class", id="class_modal_title")),
+                dbc.ModalHeader(
+                    dbc.ModalTitle(
+                        "Create a Class",
+                        id="class_modal_title",
+                    )
+                ),
                 dbc.ModalBody(
                     [
                         dbc.Alert(
@@ -209,7 +244,10 @@ layout = html.Div(
                             [
                                 dbc.Col(
                                     [
-                                        dbc.Label("Grade Level", className="fw-bold"),
+                                        dbc.Label(
+                                            "Grade Level",
+                                            className="fw-bold",
+                                        ),
                                         dbc.Input(
                                             id="class_grade_level",
                                             type="number",
@@ -223,7 +261,10 @@ layout = html.Div(
                                 ),
                                 dbc.Col(
                                     [
-                                        dbc.Label("Section", className="fw-bold"),
+                                        dbc.Label(
+                                            "Section",
+                                            className="fw-bold",
+                                        ),
                                         dbc.Input(
                                             id="class_section",
                                             type="text",
@@ -240,9 +281,10 @@ layout = html.Div(
                             [
                                 dbc.Col(
                                     [
-                                        dbc.Label("Academic Year", className="fw-bold"),
-                                        # Read-only: classes are always created in
-                                        # the current academic year.
+                                        dbc.Label(
+                                            "Academic Year",
+                                            className="fw-bold",
+                                        ),
                                         dbc.Input(
                                             id="class_school_year",
                                             type="text",
@@ -253,10 +295,16 @@ layout = html.Div(
                                 ),
                                 dbc.Col(
                                     [
-                                        dbc.Label("Quarter", className="fw-bold"),
+                                        dbc.Label(
+                                            "Quarter",
+                                            className="fw-bold",
+                                        ),
                                         dbc.Select(
                                             id="class_quarter",
-                                            options=[{"label": q, "value": q} for q in QUARTERS],
+                                            options=[
+                                                {"label": q, "value": q}
+                                                for q in QUARTERS
+                                            ],
                                             placeholder="Select Quarter",
                                         ),
                                     ],
@@ -265,7 +313,10 @@ layout = html.Div(
                             ],
                             className="mb-3",
                         ),
-                        dbc.Label("Assigned Teacher", className="fw-bold"),
+                        dbc.Label(
+                            "Assigned Teacher",
+                            className="fw-bold",
+                        ),
                         dcc.Dropdown(
                             id="class_teacher_dropdown",
                             options=[],
@@ -303,7 +354,10 @@ layout = html.Div(
             ),
         ),
 
-        dcc.ConfirmDialog(id="confirm_end_year", message=""),
+        dcc.ConfirmDialog(
+            id="confirm_end_year",
+            message="",
+        ),
     ]
 )
 
@@ -321,7 +375,9 @@ layout = html.Div(
         Input("url", "pathname"),
         Input("class_year_refresh", "data"),
     ],
-    [State("class_year_filter", "value")],
+    [
+        State("class_year_filter", "value"),
+    ],
 )
 def populate_year_filter(pathname, _year_refresh, current_value):
     if not pathname or pathname.rstrip("/") != PAGE_PATH.rstrip("/"):
@@ -331,8 +387,6 @@ def populate_year_filter(pathname, _year_refresh, current_value):
     valid = {item["value"] for item in options}
     trigger = get_triggered_component()
 
-    # Keep the user's selection, except right after ending a year (or on first
-    # load), when the dropdown jumps to the current academic year.
     if trigger == "class_year_refresh" or current_value not in valid:
         value = get_current_school_year()
     else:
@@ -361,10 +415,10 @@ def update_year_controls(selected_year, _year_refresh):
     selected = selected_year or current
     ended = is_year_ended(selected)
 
-    # Nothing is shown for the current year; ended years get a small note.
     status = (
         f"Academic year {selected} has ended. Its classes are view-only."
-        if ended else ""
+        if ended
+        else ""
     )
 
     message = (
@@ -373,6 +427,7 @@ def update_year_controls(selected_year, _year_refresh):
         f"Classes and student records from {current} stay viewable but can no "
         f"longer be changed. This cannot be undone."
     )
+
     return status, ended, message
 
 
@@ -392,13 +447,20 @@ def update_year_controls(selected_year, _year_refresh):
         Input("end_year_btn", "n_clicks"),
         Input("confirm_end_year", "submit_n_clicks"),
     ],
-    [State("class_year_refresh", "data")],
+    [
+        State("class_year_refresh", "data"),
+    ],
     prevent_initial_call=True,
 )
 def end_academic_year(end_clicks, confirm_clicks, refresh_value):
     trigger_id = get_triggered_component()
     triggered = callback_context.triggered
-    if trigger_id is None or not triggered or not triggered[0].get("value"):
+
+    if (
+        trigger_id is None
+        or not triggered
+        or not triggered[0].get("value")
+    ):
         raise PreventUpdate
 
     if trigger_id == "end_year_btn":
@@ -408,11 +470,19 @@ def end_academic_year(end_clicks, confirm_clicks, refresh_value):
         try:
             ended, new_year = end_current_school_year()
         except Exception as exc:
-            return False, no_update, f"Unable to end the academic year: {exc}", "danger", True
+            return (
+                False,
+                no_update,
+                f"Unable to end the academic year: {exc}",
+                "danger",
+                True,
+            )
+
         return (
             False,
             (refresh_value or 0) + 1,
-            f"Academic year {ended} has ended. {new_year} is now the current academic year.",
+            f"Academic year {ended} has ended. "
+            f"{new_year} is now the current academic year.",
             "success",
             True,
         )
@@ -448,7 +518,10 @@ def end_academic_year(end_clicks, confirm_clicks, refresh_value):
         Input("class_year_filter", "value"),
         Input("class_quarter_filter", "value"),
         Input("class_profile_refresh_store", "data"),
-        Input({"type": "edit_class", "index": ALL}, "n_clicks"),
+        Input(
+            {"type": "edit_class", "index": ALL},
+            "n_clicks",
+        ),
     ],
     [
         State("class_modal", "is_open"),
@@ -488,27 +561,40 @@ def manage_class_profiles(
 
     modal_open = bool(is_open)
     teacher_options = no_update
+
     alert_text = ""
     alert_color = "success"
     alert_open = False
+
     grade_output = grade
     section_output = section
     school_year_output = current_year
     quarter_output = quarter
     teacher_output = teacher_id
+
     modal_title = "Create a Class"
     editing_id_output = editing_class_id
+
+    # -------------------------------------------------------------------------
+    # ADD CLASS
+    # -------------------------------------------------------------------------
 
     if trigger_id == "add_class_btn":
         modal_open = True
         teacher_options = get_teacher_options()
+
         grade_output = None
         section_output = None
         school_year_output = current_year
         quarter_output = None
         teacher_output = None
+
         modal_title = "Create a Class"
         editing_id_output = None
+
+    # -------------------------------------------------------------------------
+    # EDIT CLASS
+    # -------------------------------------------------------------------------
 
     elif (
         isinstance(trigger_id, dict)
@@ -516,16 +602,27 @@ def manage_class_profiles(
         and triggered_value
     ):
         class_id_to_edit = int(trigger_id["index"])
+
         df_edit = db.getDataFromDB(
             """
-            SELECT sc.grade_level, sc.student_section, pc.semester, sc.employee_id
+            SELECT
+                sc.grade_level,
+                sc.student_section,
+                pc.semester,
+                sc.employee_id
             FROM student_class sc
-            LEFT JOIN program_cycle pc ON sc.cycle_id = pc.cycle_id
+            LEFT JOIN program_cycle pc
+                ON sc.cycle_id = pc.cycle_id
             WHERE sc.class_id = %s
               AND COALESCE(sc.class_delete_ind, FALSE) = FALSE
             """,
             [class_id_to_edit],
-            ["grade_level", "student_section", "semester", "employee_id"],
+            [
+                "grade_level",
+                "student_section",
+                "semester",
+                "employee_id",
+            ],
         )
 
         if df_edit is None or df_edit.empty:
@@ -534,77 +631,121 @@ def manage_class_profiles(
             alert_open = True
             modal_open = False
             editing_id_output = None
-        elif is_year_ended(school_year_from_semester(df_edit.iloc[0]["semester"])):
-            alert_text = "This class belongs to an ended academic year and can no longer be edited."
+
+        elif is_year_ended(
+            school_year_from_semester(df_edit.iloc[0]["semester"])
+        ):
+            alert_text = (
+                "This class belongs to an ended academic year "
+                "and can no longer be edited."
+            )
             alert_color = "warning"
             alert_open = True
             modal_open = False
             editing_id_output = None
+
         else:
             edit_row = df_edit.iloc[0]
             semester = str(edit_row["semester"] or "")
-            school_year_output = school_year_from_semester(semester) or current_year
+
+            school_year_output = (
+                school_year_from_semester(semester) or current_year
+            )
             quarter_output = quarter_from_semester(semester)
+
             grade_output = int(edit_row["grade_level"])
             section_output = edit_row["student_section"]
+
             teacher_output = (
                 int(edit_row["employee_id"])
                 if pd.notna(edit_row["employee_id"])
                 else None
             )
+
             editing_id_output = class_id_to_edit
             modal_title = "Edit Class"
             modal_open = True
             teacher_options = get_teacher_options()
 
+    # -------------------------------------------------------------------------
+    # CANCEL
+    # -------------------------------------------------------------------------
+
     elif trigger_id == "class_modal_cancel_btn":
         modal_open = False
         editing_id_output = None
 
+    # -------------------------------------------------------------------------
+    # SAVE CLASS
+    # -------------------------------------------------------------------------
+
     elif trigger_id == "class_modal_save_btn":
-        if not all(value is not None and str(value).strip() for value in [grade, section, quarter]):
-            alert_text = "Please complete Grade Level, Section, and Quarter."
+
+        if not all(
+            value is not None and str(value).strip()
+            for value in [grade, section, quarter]
+        ):
+            alert_text = (
+                "Please complete Grade Level, Section, and Quarter."
+            )
             alert_color = "warning"
             alert_open = True
             modal_open = True
+
         else:
             try:
                 grade_value = int(grade)
+
                 if grade_value < 1 or grade_value > 6:
-                    raise ValueError("Grade Level must be between 1 and 6.")
+                    raise ValueError(
+                        "Grade Level must be between 1 and 6."
+                    )
 
                 section_value = section.strip()
 
-                # Classes are always saved into the CURRENT academic year.
+                # Classes are always saved into the current academic year.
                 ensure_quarter_cycles(current_year)
-                cycle_id = get_or_create_cycle(current_year, quarter)
-                if cycle_id is None:
-                    raise ValueError("Could not find or create the selected academic period.")
 
-                # Section names must be unique across ALL grade levels, academic
-                # years and quarters. When editing, exclude the class itself.
+                cycle_id = get_or_create_cycle(
+                    current_year,
+                    quarter,
+                )
+
+                if cycle_id is None:
+                    raise ValueError(
+                        "Could not find or create the selected academic period."
+                    )
+
+                # Section names must be unique across all grade levels,
+                # academic years, and quarters.
                 df_existing = db.getDataFromDB(
                     """
                     SELECT class_id
                     FROM student_class
-                    WHERE LOWER(BTRIM(student_section)) = LOWER(BTRIM(%s))
+                    WHERE LOWER(BTRIM(student_section)) =
+                          LOWER(BTRIM(%s))
                       AND COALESCE(class_delete_ind, FALSE) = FALSE
                       AND (%s IS NULL OR class_id <> %s)
                     LIMIT 1
                     """,
-                    [section_value, editing_class_id, editing_class_id],
+                    [
+                        section_value,
+                        editing_class_id,
+                        editing_class_id,
+                    ],
                     ["class_id"],
                 )
 
                 if df_existing is not None and not df_existing.empty:
                     alert_text = (
-                        "This section name is already in use. Section names "
-                        "must be unique across all grade levels, academic "
-                        "years and quarters."
+                        "This section name is already in use. "
+                        "Section names must be unique across all grade "
+                        "levels, academic years and quarters."
                     )
                     alert_color = "warning"
                     alert_open = True
                     modal_open = True
+
                 elif editing_class_id is not None:
                     db.modifyDB(
                         """
@@ -616,12 +757,20 @@ def manage_class_profiles(
                         WHERE class_id = %s
                           AND COALESCE(class_delete_ind, FALSE) = FALSE
                         """,
-                        [grade_value, section_value, cycle_id, teacher_id, editing_class_id],
+                        [
+                            grade_value,
+                            section_value,
+                            cycle_id,
+                            teacher_id,
+                            editing_class_id,
+                        ],
                     )
+
                     alert_text = "Class updated successfully."
                     alert_open = True
                     modal_open = False
                     editing_id_output = None
+
                 else:
                     db.modifyDB(
                         """
@@ -629,8 +778,14 @@ def manage_class_profiles(
                             (grade_level, student_section, cycle_id, employee_id)
                         VALUES (%s, %s, %s, %s)
                         """,
-                        [grade_value, section_value, cycle_id, teacher_id],
+                        [
+                            grade_value,
+                            section_value,
+                            cycle_id,
+                            teacher_id,
+                        ],
                     )
+
                     alert_text = "Class created successfully."
                     alert_open = True
                     modal_open = False
@@ -642,8 +797,9 @@ def manage_class_profiles(
                 modal_open = True
 
     # -------------------------------------------------------------------------
-    # Class list for the selected academic year (+ optional quarter)
+    # DISPLAY CLASS LIST
     # -------------------------------------------------------------------------
+
     sql_classes = """
         SELECT
             sc.class_id,
@@ -664,10 +820,15 @@ def manage_class_profiles(
           AND pc.semester LIKE %s
           {quarter_clause}
         GROUP BY
-            sc.class_id, sc.grade_level, sc.student_section,
-            pc.semester, t.teacher_name
+            sc.class_id,
+            sc.grade_level,
+            sc.student_section,
+            pc.semester,
+            t.teacher_name
     """
+
     params = [f"{selected_year} - %"]
+
     if quarter_filter and quarter_filter != "all":
         quarter_clause = "AND pc.semester = %s"
         params.append(f"{selected_year} - {quarter_filter}")
@@ -675,35 +836,64 @@ def manage_class_profiles(
         quarter_clause = ""
 
     df_classes = db.getDataFromDB(
-        sql_classes.format(quarter_clause=quarter_clause),
+        sql_classes.format(
+            quarter_clause=quarter_clause
+        ),
         params,
-        ["class_id", "grade_level", "student_section", "semester",
-         "teacher_name", "student_count"],
+        [
+            "class_id",
+            "grade_level",
+            "student_section",
+            "semester",
+            "teacher_name",
+            "student_count",
+        ],
     )
 
     if df_classes is None or df_classes.empty:
         empty_message = (
             "No classes match the selected academic year and quarter."
             if not year_is_open
-            else "No classes yet for this selection. Click 'Add a Class' to get started."
-        )
-        class_content = dbc.Alert(empty_message, color="info", className="m-0")
-    else:
-        # Sort by quarter, then grade level, then section.
-        df_classes["quarter_name"] = df_classes["semester"].map(quarter_from_semester)
-        df_classes["quarter_order"] = df_classes["quarter_name"].map(
-            lambda q: QUARTERS.index(q) if q in QUARTERS else len(QUARTERS)
-        )
-        df_classes = df_classes.sort_values(
-            ["quarter_order", "grade_level", "student_section"]
+            else (
+                "No classes yet for this selection. "
+                "Click 'Add a Class' to get started."
+            )
         )
 
+        class_content = dbc.Alert(
+            empty_message,
+            color="info",
+            className="m-0",
+        )
+
+    else:
+        # Preserve the existing sorting: quarter, grade level, then section.
+        df_classes["quarter_name"] = df_classes["semester"].map(
+            quarter_from_semester
+        )
+
+        df_classes["quarter_order"] = df_classes["quarter_name"].map(
+            lambda q: (
+                QUARTERS.index(q)
+                if q in QUARTERS
+                else len(QUARTERS)
+            )
+        )
+
+        df_classes = df_classes.sort_values(
+            [
+                "quarter_order",
+                "grade_level",
+                "student_section",
+            ]
+        )
+
+        # Quarter is intentionally omitted from the visible table.
         header = html.Thead(
             html.Tr(
                 [
                     html.Th("Grade"),
                     html.Th("Section"),
-                    html.Th("Quarter"),
                     html.Th("Teacher"),
                     html.Th("Enrolled", className="text-center"),
                     html.Th("Actions", className="text-end"),
@@ -712,6 +902,7 @@ def manage_class_profiles(
         )
 
         body_rows = []
+
         for _, row in df_classes.iterrows():
             class_id = int(row["class_id"])
 
@@ -725,12 +916,16 @@ def manage_class_profiles(
                     className="me-2",
                 )
             ]
+
             if year_is_open:
                 actions.extend(
                     [
                         dbc.Button(
                             "Edit",
-                            id={"type": "edit_class", "index": class_id},
+                            id={
+                                "type": "edit_class",
+                                "index": class_id,
+                            },
                             color="info",
                             outline=True,
                             size="sm",
@@ -739,7 +934,10 @@ def manage_class_profiles(
                         ),
                         dbc.Button(
                             "Delete",
-                            id={"type": "delete_class", "index": class_id},
+                            id={
+                                "type": "delete_class",
+                                "index": class_id,
+                            },
                             color="danger",
                             outline=True,
                             size="sm",
@@ -751,18 +949,33 @@ def manage_class_profiles(
             body_rows.append(
                 html.Tr(
                     [
-                        html.Td(f"Grade {int(row['grade_level'])}"),
-                        html.Td(row["student_section"], className="fw-semibold"),
-                        html.Td(row["quarter_name"] or "—"),
-                        html.Td(row["teacher_name"] or "No teacher assigned"),
-                        html.Td(int(row["student_count"] or 0), className="text-center"),
-                        html.Td(actions, className="text-end text-nowrap"),
+                        html.Td(
+                            f"Grade {int(row['grade_level'])}"
+                        ),
+                        html.Td(
+                            row["student_section"],
+                            className="fw-semibold",
+                        ),
+                        html.Td(
+                            row["teacher_name"] or "No teacher assigned"
+                        ),
+                        html.Td(
+                            int(row["student_count"] or 0),
+                            className="text-center",
+                        ),
+                        html.Td(
+                            actions,
+                            className="text-end text-nowrap",
+                        ),
                     ]
                 )
             )
 
         class_content = dbc.Table(
-            [header, html.Tbody(body_rows)],
+            [
+                header,
+                html.Tbody(body_rows),
+            ],
             hover=True,
             striped=True,
             responsive=True,
@@ -798,7 +1011,10 @@ def manage_class_profiles(
         Output("class_profile_refresh_store", "data"),
     ],
     [
-        Input({"type": "delete_class", "index": ALL}, "n_clicks"),
+        Input(
+            {"type": "delete_class", "index": ALL},
+            "n_clicks",
+        ),
         Input("confirm_delete_class", "submit_n_clicks"),
     ],
     [
@@ -807,13 +1023,20 @@ def manage_class_profiles(
     ],
     prevent_initial_call=True,
 )
-def manage_class_status(delete_clicks, confirm_clicks, pending_delete_id, refresh_value):
+def manage_class_status(
+    delete_clicks,
+    confirm_clicks,
+    pending_delete_id,
+    refresh_value,
+):
     trigger_id = get_triggered_component()
+
     if trigger_id is None:
         raise PreventUpdate
 
-    # Ignore buttons that were just rendered with n_clicks = 0.
     triggered = callback_context.triggered
+
+    # Ignore buttons that were just rendered with n_clicks = 0.
     if not triggered or not triggered[0].get("value"):
         raise PreventUpdate
 
@@ -831,9 +1054,17 @@ def manage_class_status(delete_clicks, confirm_clicks, pending_delete_id, refres
             """,
             [int(pending_delete_id)],
         )
+
         return False, None, refresh_value
 
-    if isinstance(trigger_id, dict) and trigger_id.get("type") == "delete_class":
-        return True, int(trigger_id["index"]), refresh_value - 1
+    if (
+        isinstance(trigger_id, dict)
+        and trigger_id.get("type") == "delete_class"
+    ):
+        return (
+            True,
+            int(trigger_id["index"]),
+            refresh_value - 1,
+        )
 
     raise PreventUpdate

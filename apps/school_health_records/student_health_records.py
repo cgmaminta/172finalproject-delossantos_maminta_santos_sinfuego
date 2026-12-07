@@ -28,11 +28,11 @@ BOYS_REFERENCE = pd.read_excel(
 GIRLS_REFERENCE = pd.read_excel(
     BASE_DIR / "bmi-girls-z-who-2007-exp.xlsx"
 )
-print("Boys reference:")
-print(BOYS_REFERENCE.head())
+# print("Boys reference:")
+# print(BOYS_REFERENCE.head())
 
-print("Girls reference:")
-print(GIRLS_REFERENCE.head())
+# print("Girls reference:")
+# print(GIRLS_REFERENCE.head())
 
 PATH_PREFIX = "/school_health_records/student_health_records/"
 BACK_PATH = "/school_health_records/health_records_management_profile"

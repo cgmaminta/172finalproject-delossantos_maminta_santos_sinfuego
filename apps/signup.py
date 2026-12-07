@@ -22,6 +22,15 @@ layout = html.Div(
                 className='login-alert',
             ),
 
+            dbc.Label('Registration code', html_for='signup_code', className='login-label'),
+            dbc.Input(
+                type='text',
+                id='signup_code',
+                placeholder='Code given by the principal',
+                maxLength=8,
+                className='mb-3',
+            ),
+
             dbc.Label('Username', html_for='signup_username', className='login-label'),
             dbc.Input(
                 type='text',
@@ -90,10 +99,10 @@ layout = html.Div(
 
             dbc.Modal(
                 [
-                    dbc.ModalHeader(dbc.ModalTitle('User Saved')),
-                    dbc.ModalBody('User has been saved', id='signup_confirmation'),
+                    dbc.ModalBody('Account created. You can now log in.', id='signup_confirmation',className="text-center fs-5"),
                     dbc.ModalFooter(
-                        dbc.Button('Okay', href='/')
+                        dbc.Button('Okay', href='/'),
+                        className="d-flex justify-content-center"
                     ),
                 ],
                 id='signup_modal',
@@ -147,6 +156,7 @@ def deactivatesignup(password, passwordconf):
 
 
 # To save the user
+# To save the user
 @app.callback(
     [
         Output('signup_alert', 'is_open'),
@@ -157,26 +167,36 @@ def deactivatesignup(password, passwordconf):
         Input('singup_signupbtn', 'n_clicks')
     ],
     [
+        # >>> ADDED: the registration code
+        State('signup_code', 'value'),
         State('signup_username', 'value'),
         State('signup_password', 'value'),
         State('signup_passwordconf', 'value'),
     ]
 )
-def saveuser(loginbtn, username, password, passwordconf):
+def saveuser(loginbtn, code, username, password):
     if not loginbtn:
         raise PreventUpdate
 
-    # Missing username or password
-    if not (username and password):
-        return True, 'Please supply a username and password.', False
+    # Missing code, username or password
+    if not (code and username and password):
+        return True, 'Please supply the registration code, a username and a password.', False
 
-    # Passwords must match (the button should already prevent this)
-    if password != passwordconf:
-        return True, 'Passwords do not match.', False
+    # >>> ADDED: the code must belong to an active employee on the roster
+    code_sql = """
+        SELECT employee_id
+        FROM teacher
+        WHERE signup_code = %s
+          AND employee_active
+    """
+    code_df = db.getDataFromDB(code_sql, [code.strip().upper()], ['employeeid'])
 
-    # Check if the username already exists.
-    # No "NOT user_delete_ind" filter on purpose: the UNIQUE constraint on
-    # user_name also applies to soft-deleted users, so their names are still taken.
+    if code_df.shape[0] == 0:
+        return True, 'Invalid or already used registration code. Please ask the principal.', False
+
+    employee_id = int(code_df['employeeid'][0])
+
+    # Check if the username already exists
     check_sql = """
         SELECT user_id
         FROM users
@@ -187,19 +207,23 @@ def saveuser(loginbtn, username, password, passwordconf):
     if existing.shape[0]:
         return True, 'That username is already taken. Please choose a different one.', False
 
-    sql = """INSERT INTO users (user_name, user_password)
-    VALUES (%s, %s)"""
+    # >>> CHANGED: the new user is linked to their employee record
+    sql = """INSERT INTO users (user_name, user_password, employee_id)
+    VALUES (%s, %s, %s)"""
 
-    # Encrypt the password before saving it, so the plain text is never stored
     encrypt_string = lambda string: hashlib.sha256(string.encode('utf-8')).hexdigest()
 
-    values = [username, encrypt_string(password)]
+    values = [username, encrypt_string(password), employee_id]
 
-    # If two people register the same name at nearly the same time, the
-    # UNIQUE constraint rejects the second insert. Show the same message.
     try:
         db.modifyDB(sql, values)
+
+        # >>> ADDED: the code can only be used once
+        db.modifyDB(
+            "UPDATE teacher SET signup_code = NULL WHERE employee_id = %s",
+            [employee_id]
+        )
     except Exception:
-        return True, 'That username is already taken. Please choose a different one.', False
+        return True, 'Could not create the account. The username or code may already be in use.', False
 
     return False, '', True
