@@ -310,6 +310,101 @@ WHERE teacher_name LIKE '%,%'
   AND (
       teacher_first_name IS NULL
       OR teacher_last_name IS NULL
-  );
+  ); 
 
 --- for commit
+
+-- NEW FOR MEAL PLAN
+ALTER TABLE meal_plan
+	ALTER COLUMN plan_delete_ind SET DEFAULT FALSE;
+
+UPDATE meal_plan
+SET plan_delete_ind = FALSE
+WHERE plan_delete_ind IS NULL;
+
+ALTER TABLE meal_plan
+    ALTER COLUMN plan_delete_ind SET NOT NULL;
+
+DO $$
+BEGIN
+    IF EXISTS (
+        SELECT effective_date::date
+        FROM meal_plan
+        WHERE plan_delete_ind = FALSE
+        GROUP BY effective_date::date
+        HAVING COUNT(*) > 1
+    ) THEN
+        RAISE EXCEPTION
+            'Meal Plans migration stopped: meal_plan contains multiple active plans for the same date. Review those rows before rerunning this migration.';
+    END IF;
+END $$;
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_meal_plan_active_service_date
+    ON meal_plan ((effective_date::date))
+    WHERE plan_delete_ind = FALSE;
+
+-- 2. Registered meal catalog.
+CREATE TABLE IF NOT EXISTS meal (
+    meal_id          SERIAL PRIMARY KEY,
+    meal_name        VARCHAR(100) NOT NULL,
+    meal_category    VARCHAR(30) NOT NULL
+                     CHECK (meal_category IN
+                         ('Vegetables', 'Meat & Protein', 'Soup', 'Fruits / Dessert')),
+    calories         NUMERIC(8,2) NOT NULL CHECK (calories >= 0),
+    meal_active      BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at       TIMESTAMP WITHOUT TIME ZONE NOT NULL DEFAULT NOW(),
+    updated_at       TIMESTAMP WITHOUT TIME ZONE NOT NULL DEFAULT NOW()
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_meal_active_name_category
+    ON meal (LOWER(BTRIM(meal_name)), meal_category)
+    WHERE meal_active = TRUE;
+
+	
+-- 3. Master list of possible allergens.
+CREATE TABLE IF NOT EXISTS allergen (
+    allergen_id      SERIAL PRIMARY KEY,
+    allergen_name    VARCHAR(70) NOT NULL UNIQUE,
+    allergen_active  BOOLEAN NOT NULL DEFAULT TRUE
+);
+
+INSERT INTO allergen (allergen_name) VALUES
+    ('Milk'),
+    ('Eggs'),
+    ('Peanuts'),
+    ('Tree nuts'),
+    ('Soybeans'),
+    ('Wheat'),
+    ('Fish'),
+    ('Crustaceans'),
+    ('Mollusks'),
+    ('Sesame')
+ON CONFLICT (allergen_name) DO NOTHING;
+
+-- 4. A meal can be associated with zero or multiple allergens.
+CREATE TABLE IF NOT EXISTS meal_allergen (
+    meal_id      INTEGER NOT NULL REFERENCES meal(meal_id) ON DELETE CASCADE,
+    allergen_id  INTEGER NOT NULL REFERENCES allergen(allergen_id),
+    PRIMARY KEY (meal_id, allergen_id)
+);
+
+-- 5. Daily plan details.
+--    Exactly one dish per category per day is enforced by UNIQUE(plan_id,
+--    meal_category), matching the requested workflow.
+CREATE TABLE IF NOT EXISTS meal_plan_details (
+    detail_id       SERIAL PRIMARY KEY,
+    plan_id         INTEGER NOT NULL REFERENCES meal_plan(plan_id),
+    meal_id         INTEGER NOT NULL REFERENCES meal(meal_id),
+    meal_category   VARCHAR(30) NOT NULL
+                    CHECK (meal_category IN
+                        ('Vegetables', 'Meat & Protein', 'Soup', 'Fruits / Dessert')),
+    created_at      TIMESTAMP WITHOUT TIME ZONE NOT NULL DEFAULT NOW(),
+    CONSTRAINT uq_meal_plan_one_dish_per_category
+        UNIQUE (plan_id, meal_category)
+);
+
+CREATE INDEX IF NOT EXISTS ix_meal_plan_details_meal_id
+    ON meal_plan_details (meal_id);
+
+CREATE INDEX IF NOT EXISTS ix_meal_plan_details_plan_id
+    ON meal_plan_details (plan_id);
