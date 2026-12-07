@@ -14,9 +14,6 @@ layout = html.Div(
             html.H2('Create your account', className='login-title'),
             html.P('Set up your account', className='login-subtitle'),
 
-            # >>> CHANGED: the message is no longer hard-coded in the layout.
-            # The saveuser callback now sets the text (children), so this alert
-            # can show either "supply a username and password" or "username taken".
             dbc.Alert(
                 'Please supply a username and password.',
                 color='danger',
@@ -39,7 +36,6 @@ layout = html.Div(
                 type='text',
                 id='signup_username',
                 placeholder='Enter a username',
-                # >>> ADDED: users.user_name is VARCHAR(32), so longer names would fail the insert
                 maxLength=32,
                 className='mb-3',
             ),
@@ -79,7 +75,13 @@ layout = html.Div(
                         className='login-eye',
                     ),
                 ],
-                className='mb-4',
+                className='mb-2',
+            ),
+
+            html.Div(
+                id='signup_match_msg',
+                style={'color': '#9a4f44', 'fontSize': '0.9rem',
+                       'marginBottom': '1rem'},
             ),
 
             dbc.Button('Sign up', id='singup_signupbtn', color='primary', className='w-100 mb-3'),
@@ -136,23 +138,21 @@ def signup_toggle_confirm(n_clicks):
         return 'text', 'bi bi-eye-slash'
     return 'password', 'bi bi-eye'
 
-# disable the signup button if passwords do not match
+
+# Disable the Sign up button and show a message while the passwords differ
 @app.callback(
-    [
-        Output('singup_signupbtn', 'disabled'),
-    ],
-    [
-        Input('signup_password', 'value'),
-        Input('signup_passwordconf', 'value'),
-    ]
+    Output('singup_signupbtn', 'disabled'),
+    Output('signup_match_msg', 'children'),
+    Input('signup_password', 'value'),
+    Input('signup_passwordconf', 'value'),
 )
 def deactivatesignup(password, passwordconf):
-
-    # enable button if password exists and passwordconf exists
-    #  and password = passwordconf
-    enablebtn = password and passwordconf and password == passwordconf
-
-    return [not enablebtn]
+    # Don't show anything until the user has started typing the confirmation
+    if not passwordconf:
+        return True, ''
+    if password != passwordconf:
+        return True, 'Passwords do not match.'
+    return not password, ''
 
 
 # To save the user
@@ -161,7 +161,7 @@ def deactivatesignup(password, passwordconf):
     [
         Output('signup_alert', 'is_open'),
         Output('signup_alert', 'children'),
-        Output('signup_modal', 'is_open')
+        Output('signup_modal', 'is_open'),
     ],
     [
         Input('singup_signupbtn', 'n_clicks')
@@ -170,7 +170,8 @@ def deactivatesignup(password, passwordconf):
         # >>> ADDED: the registration code
         State('signup_code', 'value'),
         State('signup_username', 'value'),
-        State('signup_password', 'value')
+        State('signup_password', 'value'),
+        State('signup_passwordconf', 'value'),
     ]
 )
 def saveuser(loginbtn, code, username, password):

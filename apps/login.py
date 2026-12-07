@@ -2,8 +2,7 @@ import hashlib
 
 
 import dash_bootstrap_components as dbc
-# >>> CHANGED: added no_update
-from dash import dcc, html, callback_context, no_update
+from dash import dcc, html, callback_context
 from dash.dependencies import Input, Output, State
 from dash.exceptions import PreventUpdate
 
@@ -18,7 +17,6 @@ layout = html.Div(
             html.H2('Welcome back!', className='login-title'),
             html.P('Log in to your account', className='login-subtitle'),
 
-            # Login error message: hidden by default, shown by the login_user callback below
             dbc.Alert(
                 'Incorrect username or password. Please check and try again.',
                 color='danger',
@@ -84,65 +82,79 @@ def login_toggle_password(n_clicks):
         return 'text', 'bi bi-eye-slash'
     return 'password', 'bi bi-eye'
 
-
 @app.callback(
     [
         Output('login_alert', 'is_open'),
         # >>> ADDED: lets the alert say "inactive account" instead of only "wrong password"
         Output('login_alert', 'children'),
         Output('currentuserid', 'data'),
+        # >>> ADDED: lets this callback send the user to the home page after login
         Output('url', 'pathname', allow_duplicate=True),
     ],
     [
-        Input('login_loginbtn', 'n_clicks'),
+        Input('login_loginbtn', 'n_clicks'), # begin login query via button click
+        Input('sessionlogout', 'modified_timestamp'), # reset session userid to -1 if logged out
     ],
     [
         State('login_username', 'value'),
         State('login_password', 'value'),
+        # >>> CHANGED: State('currentuserid') removed, it isn't needed anymore
     ],
     prevent_initial_call=True,
 )
+# >>> CHANGED: removed the currentuserid parameter to match the removed State
 def login_user(loginbtn, username, password):
-    if not loginbtn:
+    ctx = callback_context
+    if not ctx.triggered or ctx.triggered[0]['prop_id'].split('.')[0] != 'login_loginbtn':
         raise PreventUpdate
 
-    wrong_msg = 'Incorrect username or password. Please check and try again.'
-
+    # >>> CHANGED: no_update for the user id and url, so index.py doesn't
+    # re-render the login page and wipe the error message
     if not username or not password:
-        return True, wrong_msg, no_update, no_update
+        return True, no_update, no_update
 
     encrypted_password = hashlib.sha256(password.encode('utf-8')).hexdigest()
 
-    # >>> CHANGED: also checks the employee roster, so inactive employees cannot log in
     sql = """
-        SELECT u.user_id, COALESCE(t.employee_active, FALSE) AS active
-        FROM users u
-        LEFT JOIN teacher t ON t.employee_id = u.employee_id
-        WHERE u.user_name = %s
-          AND u.user_password = %s
-          AND NOT u.user_delete_ind
+        SELECT user_id
+        FROM users
+        WHERE user_name = %s
+          AND user_password = %s
+          AND NOT user_delete_ind
     """
     values = [username, encrypted_password]
-    cols = ['userid', 'active']
+    cols = ['userid']
     df = db.getDataFromDB(sql, values, cols)
 
     if df.shape[0]:
-        # >>> ADDED: the principal marked this employee as inactive
-        if not df['active'][0]:
-            return True, 'Your account is inactive. Please contact the principal.', no_update, no_update
+        # >>> CHANGED: success hides the error, stores the user id (as a plain int),
+        # and redirects to the home page
+        return False, int(df['userid'][0]), '/home'
 
-        return False, no_update, int(df['userid'][0]), '/home'
-
-    return True, wrong_msg, no_update, no_update
+    # >>> CHANGED: wrong username or password, so show the error and leave everything else alone
+    return True, no_update, no_update
 
 
 # Optional: hides the error again once the user starts typing.
 # Needs Dash 2.9 or newer for allow_duplicate. Delete this block if you don't want it.
 @app.callback(
-    Output('login_alert', 'is_open', allow_duplicate=True),
-    Input('login_username', 'value'),
-    Input('login_password', 'value'),
-    prevent_initial_call=True,
+    [
+        Output('url', 'pathname'),
+    ],
+    [
+        Input('currentuserid', 'modified_timestamp'),
+    ],
+    [
+        State('currentuserid', 'data'),
+    ]
 )
-def login_hide_alert(_u, _p):
-    return False
+def routelogin(logintime, userid):
+    ctx = callback_context
+    if ctx.triggered:
+        if userid > 0:
+            url = '/home'
+        else:
+            url = '/'
+    else:
+        raise PreventUpdate
+    return [url]

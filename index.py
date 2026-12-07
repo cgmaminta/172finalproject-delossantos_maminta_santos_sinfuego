@@ -2,6 +2,7 @@ import webbrowser
 
 import dash
 import dash_bootstrap_components as dbc
+# >>> CHANGED: added no_update
 from dash import dcc, html, Input, Output, State, no_update
 from dash.exceptions import PreventUpdate
 
@@ -66,7 +67,7 @@ def render_navbar(userid):
         Output("page_content", "children"),
         Output("sessionlogout", "data"),
         Output("navbar_div", "className"),
-        # displaypage also resets the user id on /logout
+        # >>> ADDED: displaypage now also resets the user id on /logout
         Output("currentuserid", "data", allow_duplicate=True),
     ],
     [
@@ -77,7 +78,7 @@ def render_navbar(userid):
     [
         State("sessionlogout", "data"),
     ],
-    # required because currentuserid is also written by login.py
+    # >>> ADDED: required because currentuserid is also written by login.py
     prevent_initial_call="initial_duplicate",
 )
 def displaypage(pathname, userid, sessionlogout):
@@ -134,11 +135,10 @@ def displaypage(pathname, userid, sessionlogout):
         elif pathname == "/reports/report":
             returnlayout = report.layout
 
-        # Program Enrolment Management main page
+        # School health records
         elif pathname == "/school_health_records/health_records_management":
             returnlayout = health_records_management.layout
 
-        # Example: /program_enrolment/program_enrolment_management_profile/1
         elif pathname and pathname.startswith(
             "/school_health_records/health_records_management_profile/"
         ):
@@ -185,10 +185,15 @@ def displaypage(pathname, userid, sessionlogout):
     # Hide the navbar when logged out.
     navbar_classname = "d-none" if sessionlogout else ""
 
-    # on /logout, clear the stored user id; otherwise leave it alone
+    # >>> ADDED: on /logout, clear the stored user id; otherwise leave it alone
     new_userid = -1 if pathname == "/logout" else no_update
 
+    # >>> CHANGED: returns 4 values now (added new_userid)
     return [returnlayout, sessionlogout, navbar_classname, new_userid]
+
+
+# >>> REMOVED: the old reset_user_on_logout callback is gone,
+# since displaypage now does the reset itself.
 
 
 if __name__ == "__main__":
