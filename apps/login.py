@@ -88,8 +88,9 @@ def login_toggle_password(n_clicks):
 @app.callback(
     [
         Output('login_alert', 'is_open'),
+        # >>> ADDED: lets the alert say "inactive account" instead of only "wrong password"
+        Output('login_alert', 'children'),
         Output('currentuserid', 'data'),
-        # >>> ADDED: lets this callback send the user to the home page after login
         Output('url', 'pathname', allow_duplicate=True),
     ],
     [
@@ -98,39 +99,41 @@ def login_toggle_password(n_clicks):
     [
         State('login_username', 'value'),
         State('login_password', 'value'),
-        # >>> CHANGED: State('currentuserid') removed, it isn't needed anymore
     ],
     prevent_initial_call=True,
 )
-# >>> CHANGED: removed the currentuserid parameter to match the removed State
 def login_user(loginbtn, username, password):
-    # n_clicks is None/0 when Dash fires the callback while drawing the page
     if not loginbtn:
         raise PreventUpdate
 
+    wrong_msg = 'Incorrect username or password. Please check and try again.'
+
     if not username or not password:
-        return True, no_update, no_update
+        return True, wrong_msg, no_update, no_update
 
     encrypted_password = hashlib.sha256(password.encode('utf-8')).hexdigest()
 
+    # >>> CHANGED: also checks the employee roster, so inactive employees cannot log in
     sql = """
-        SELECT user_id
-        FROM users
-        WHERE user_name = %s
-          AND user_password = %s
-          AND NOT user_delete_ind
+        SELECT u.user_id, COALESCE(t.employee_active, FALSE) AS active
+        FROM users u
+        LEFT JOIN teacher t ON t.employee_id = u.employee_id
+        WHERE u.user_name = %s
+          AND u.user_password = %s
+          AND NOT u.user_delete_ind
     """
     values = [username, encrypted_password]
-    cols = ['userid']
+    cols = ['userid', 'active']
     df = db.getDataFromDB(sql, values, cols)
 
     if df.shape[0]:
-        # >>> CHANGED: success hides the error, stores the user id (as a plain int),
-        # and redirects to the home page
-        return False, int(df['userid'][0]), '/home'
+        # >>> ADDED: the principal marked this employee as inactive
+        if not df['active'][0]:
+            return True, 'Your account is inactive. Please contact the principal.', no_update, no_update
 
-    # >>> CHANGED: wrong username or password, so show the error and leave everything else alone
-    return True, no_update, no_update
+        return False, no_update, int(df['userid'][0]), '/home'
+
+    return True, wrong_msg, no_update, no_update
 
 
 # Optional: hides the error again once the user starts typing.

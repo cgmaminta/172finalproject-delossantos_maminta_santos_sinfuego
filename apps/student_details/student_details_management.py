@@ -8,6 +8,8 @@ from dash.exceptions import PreventUpdate
 
 from app import app
 from apps import dbconnect as db
+# >>> ADDED: role-based access
+from apps import access
 from apps.academic_year import get_current_school_year
 from apps.class_profiles.class_profiles_management import get_triggered_component
 
@@ -262,10 +264,17 @@ layout = html.Div(
         Input("sdm_refresh_save", "data"),
         Input("sdm_refresh_delete", "data"),
     ],
+    # >>> ADDED
+    [State("currentuserid", "data")],
 )
-def load_students(pathname, search, sex_filter, _r1, _r2):
+def load_students(pathname, search, sex_filter, _r1, _r2, userid):
     if pathname != PAGE_PATH:
         raise PreventUpdate
+
+    # >>> ADDED: None = principal (sees all). A teacher sees only their own students.
+    user = access.get_user(userid)
+    is_principal = user is not None and user["designation"] == "principal"
+    own = access.own_employee_id(user)
 
     search_text = (search or "").strip().lower()
     like_value = f"%{search_text}%"
@@ -302,6 +311,19 @@ def load_students(pathname, search, sex_filter, _r1, _r2):
                 OR s.student_lrn::text LIKE %s
           )
           AND (%s = '' OR s.student_sex::text = %s)
+          -- >>> ADDED: only students enrolled in the teacher's own classes
+          AND (
+                %s IS NULL
+                OR EXISTS (
+                    SELECT 1
+                    FROM program_enrolment pe2
+                    JOIN student_class sc2 ON sc2.class_id = pe2.class_id
+                    WHERE pe2.student_lrn = s.student_lrn
+                      AND COALESCE(pe2.enrolment_status, TRUE) = TRUE
+                      AND COALESCE(sc2.class_delete_ind, FALSE) = FALSE
+                      AND sc2.employee_id = %s
+                )
+          )
         GROUP BY s.student_lrn, s.student_last_name, s.student_first_name,
                  s.student_middle_name, s.student_birthdate, s.student_sex,
                  s.student_address
@@ -313,7 +335,8 @@ def load_students(pathname, search, sex_filter, _r1, _r2):
     df = db.getDataFromDB(
         sql,
         [f"{get_current_school_year()} - %",
-         search_text, like_value, like_value, like_value, sex_value, sex_value],
+         search_text, like_value, like_value, like_value, sex_value, sex_value,
+         own, own],
         [
             "student_lrn", "last_name", "first_name", "middle_name",
             "birthdate", "age", "sex", "address", "classes",
@@ -365,15 +388,23 @@ def load_students(pathname, search, sex_filter, _r1, _r2):
                                 className="me-2",
                                 n_clicks=0,
                             ),
-                            dbc.Button(
-                                "Delete",
-                                id={"type": "sdm_delete", "index": lrn},
-                                color="danger",
-                                outline=True,
-                                size="sm",
-                                n_clicks=0,
-                            ),
-                        ],
+                        ]
+                        # >>> ADDED: deleting removes the student from ALL classes,
+                        # so only the principal gets the Delete button
+                        + (
+                            [
+                                dbc.Button(
+                                    "Delete",
+                                    id={"type": "sdm_delete", "index": lrn},
+                                    color="danger",
+                                    outline=True,
+                                    size="sm",
+                                    n_clicks=0,
+                                ),
+                            ]
+                            if is_principal
+                            else []
+                        ),
                         className="text-end",
                     ),
                 ]
@@ -426,18 +457,23 @@ def load_students(pathname, search, sex_filter, _r1, _r2):
         State("sdm_address", "value"),
         State("sdm_editing_lrn", "data"),
         State("sdm_refresh_save", "data"),
+        # >>> ADDED
+        State("currentuserid", "data"),
     ],
     prevent_initial_call=True,
 )
 def manage_edit_modal(
     edit_clicks, cancel_clicks, save_clicks,
     lrn_input, last_name, first_name, middle_name, birthdate, sex, address,
-    editing_lrn, refresh_value,
+    editing_lrn, refresh_value, userid,
 ):
     trigger_id = get_triggered_component()
     triggered = callback_context.triggered
     if trigger_id is None or not triggered or not triggered[0].get("value"):
         raise PreventUpdate
+
+    # >>> ADDED: who is logged in
+    user = access.get_user(userid)
 
     modal_open = no_update
     modal_alert = ("", "warning", False)
@@ -459,7 +495,10 @@ def manage_edit_modal(
             [lrn],
             ["last_name", "first_name", "middle_name", "birthdate", "sex", "address"],
         )
-        if df is None or df.empty:
+        # >>> ADDED: a teacher can only edit students in their own classes
+        if not access.can_edit_student(user, lrn):
+            page_alert = ("You can only edit students in sections you handle.", "danger", True)
+        elif df is None or df.empty:
             page_alert = ("This student could not be found.", "warning", True)
         else:
             row = df.iloc[0]
@@ -484,6 +523,15 @@ def manage_edit_modal(
     elif trigger_id == "sdm_save_btn":
         if editing_lrn is None:
             raise PreventUpdate
+
+        # >>> ADDED: the real permission check (buttons alone are not security)
+        if not access.can_edit_student(user, editing_lrn):
+            return (
+                False, "", "warning", False,
+                "You can only edit students in sections you handle.", "danger", True,
+                *([no_update] * 7),
+                None, no_update,
+            )
 
         lrn_text = clean_text(lrn_input)
         last_value = clean_text(last_name)
@@ -570,13 +618,20 @@ def manage_edit_modal(
     [
         State("sdm_pending_delete_lrn", "data"),
         State("sdm_refresh_delete", "data"),
+        # >>> ADDED
+        State("currentuserid", "data"),
     ],
     prevent_initial_call=True,
 )
-def delete_student(delete_clicks, confirm_clicks, pending_lrn, refresh_value):
+def delete_student(delete_clicks, confirm_clicks, pending_lrn, refresh_value, userid):
     trigger_id = get_triggered_component()
     triggered = callback_context.triggered
     if trigger_id is None or not triggered or not triggered[0].get("value"):
+        raise PreventUpdate
+
+    # >>> ADDED: only the principal can delete a student from the directory
+    user = access.get_user(userid)
+    if user is None or user["designation"] != "principal":
         raise PreventUpdate
 
     if trigger_id == "sdm_confirm_delete":
