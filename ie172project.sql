@@ -69,7 +69,7 @@ CREATE TABLE meal_plan (
     meal_type varchar(70),
 	budget decimal(10,2),
 	number_of_servings int,
-    effective_date timestamp without time zone default now(),
+    effective_date timestamp without time zone default now(), -- Should add the day as well, serving counts must show if active or not active
     plan_delete_ind boolean default false
 );
 

@@ -44,28 +44,24 @@ app.layout = html.Div(
 
 
 @app.callback(
-    [
-        Output("page_content", "children"),
-        Output("sessionlogout", "data"),
-        Output("navbar_div", "className"),
-    ],
-    [Input("url", "pathname")],
-    [
-        State("sessionlogout", "data"),
-        State("currentuserid", "data"),
-    ],
+    Output("page_content", "children"),
+    Output("sessionlogout", "data"),
+    Output("navbar_div", "className"),
+    Input("url", "pathname"),
+    Input("currentuserid", "data"),
+    State("sessionlogout", "data"),
 )
-def displaypage(pathname, sessionlogout, userid):
+def displaypage(pathname, userid, sessionlogout):
     ctx = dash.callback_context
     if not ctx.triggered:
         raise PreventUpdate
 
     eventid = ctx.triggered[0]["prop_id"].split(".")[0]
-    if eventid != "url":
+    if eventid not in ("url", "currentuserid"):
         raise PreventUpdate
 
-    if userid < 0:  # User is logged out
-        if pathname == "/":
+    if userid is None or userid < 0:  # User is logged out
+        if pathname in ["/", "/logout"]:
             returnlayout = login.layout
         elif pathname == "/signup":
             returnlayout = signup.layout
@@ -80,14 +76,17 @@ def displaypage(pathname, sessionlogout, userid):
         elif pathname in ["/", "/home"]:
             returnlayout = home.layout
 
+        # Logged-in users who open /signup go to home instead of a 404
+        elif pathname == "/signup":
+            returnlayout = home.layout
+
         elif pathname == "/reports/report":
             returnlayout = report.layout
 
-        # Program Enrolment Management main page
+        # School health records
         elif pathname == "/school_health_records/health_records_management":
             returnlayout = health_records_management.layout
 
-        # Example: /program_enrolment/program_enrolment_management_profile/1
         elif pathname and pathname.startswith(
             "/school_health_records/health_records_management_profile/"
         ):
@@ -127,7 +126,8 @@ def displaypage(pathname, sessionlogout, userid):
 
     # Determine whether the session should be treated as logged out.
     logout_conditions = [
-        pathname in ["/", "/logout"],
+        pathname == "/logout",
+        userid is None,
         userid == -1,
         not userid,
     ]
@@ -142,4 +142,3 @@ def displaypage(pathname, sessionlogout, userid):
 if __name__ == "__main__":
     webbrowser.open("http://127.0.0.1:8050/", new=0, autoraise=True)
     app.run(debug=False)
-    

@@ -169,4 +169,3 @@ def routelogin(logintime, userid):
     else:
         raise PreventUpdate
     return [url]
-
