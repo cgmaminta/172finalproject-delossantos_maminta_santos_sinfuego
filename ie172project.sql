@@ -186,3 +186,130 @@ SELECT conrelid::regclass AS table_name,
 FROM pg_constraint
 WHERE confrelid = 'student'::regclass
   AND contype = 'f';
+
+
+-- ==========================================
+-- FIX STUDENT LRN DATA TYPES
+-- ==========================================
+
+-- Step 1: Drop the existing foreign keys
+
+ALTER TABLE health_record
+DROP CONSTRAINT IF EXISTS health_record_student_lrn_fkey;
+
+ALTER TABLE program_enrolment
+DROP CONSTRAINT IF EXISTS program_enrolment_student_lrn_fkey;
+
+
+-- Step 2: Change both referencing columns to BIGINT
+
+ALTER TABLE health_record
+ALTER COLUMN student_lrn TYPE BIGINT;
+
+ALTER TABLE program_enrolment
+ALTER COLUMN student_lrn TYPE BIGINT;
+
+
+-- Step 3: Recreate the foreign keys with ON UPDATE CASCADE
+
+ALTER TABLE health_record
+ADD CONSTRAINT health_record_student_lrn_fkey
+FOREIGN KEY (student_lrn)
+REFERENCES student(student_lrn)
+ON UPDATE CASCADE;
+
+ALTER TABLE program_enrolment
+ADD CONSTRAINT program_enrolment_student_lrn_fkey
+FOREIGN KEY (student_lrn)
+REFERENCES student(student_lrn)
+ON UPDATE CASCADE;
+
+-- =============================================================================
+-- MIGRATION: academic years + student birthdate
+-- Run once, in this order. Steps 1-2 are safe to run before deploying the code.
+-- =============================================================================
+
+-- 1) STUDENT BIRTHDATE ---------------------------------------------------------
+-- Age is no longer stored; it is derived from the birthdate when queried.
+ALTER TABLE student ADD COLUMN IF NOT EXISTS student_birthdate date;
+
+-- 2) ACADEMIC YEAR TABLE -------------------------------------------------------
+CREATE TABLE IF NOT EXISTS academic_year (
+    acad_year_id         serial PRIMARY KEY,
+    school_year          varchar(9) NOT NULL UNIQUE
+                         CHECK (school_year ~ '^[0-9]{4}-[0-9]{4}$'),
+    acad_year_ended_ind  boolean NOT NULL DEFAULT FALSE,
+    acad_year_end_date   date
+);
+
+-- At most ONE academic year can be open (not ended) at any time.
+CREATE UNIQUE INDEX IF NOT EXISTS one_open_academic_year
+    ON academic_year ((TRUE)) WHERE NOT acad_year_ended_ind;
+
+-- The program starts at 2026-2027.
+INSERT INTO academic_year (school_year) VALUES ('2026-2027')
+ON CONFLICT (school_year) DO NOTHING;
+
+-- 3) AFTER THE NEW CODE IS DEPLOYED AND BIRTHDATES ARE FILLED IN ---------------
+-- Existing students only have a whole-number age, so their birthdate cannot be
+-- recovered automatically. Enter birthdates in Student Details first, then:
+--
+ALTER TABLE student DROP COLUMN student_age;
+--
+-- NOTE: student_class.class_archive_ind is no longer written by the app, but
+-- it is NOT dropped here because pages I haven't seen (Daily Log, Meal Plans,
+-- Reports, Program Enrolment) may still filter on it.
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_student_class_section
+	ON student_class (LOWER(BTRIM(student_section)))
+	WHERE COALESCE(class_delete_ind, FALSE) = FALSE;
+
+ALTER TABLE teacher
+  ADD COLUMN IF NOT EXISTS designation VARCHAR(20) NOT NULL DEFAULT 'teacher'
+      CHECK (designation IN ('principal','teacher','nurse','coordinator')),
+  ADD COLUMN IF NOT EXISTS employee_active BOOLEAN NOT NULL DEFAULT TRUE,
+  ADD COLUMN IF NOT EXISTS signup_code VARCHAR(8) UNIQUE;
+
+-- users now only needs the link to the roster
+ALTER TABLE users
+  ADD COLUMN IF NOT EXISTS employee_id INTEGER UNIQUE REFERENCES teacher(employee_id);
+---------------------
+
+INSERT INTO teacher (teacher_name, designation)
+VALUES ('Kate', 'principal')
+RETURNING employee_id;
+
+UPDATE users SET employee_id = 2
+WHERE user_name = 'keyt';
+
+ALTER TABLE teacher
+ADD COLUMN IF NOT EXISTS teacher_first_name VARCHAR(70),
+ADD COLUMN IF NOT EXISTS teacher_middle_name VARCHAR(70),
+ADD COLUMN IF NOT EXISTS teacher_last_name VARCHAR(70),
+ADD COLUMN IF NOT EXISTS contact_number VARCHAR(20),
+ADD COLUMN IF NOT EXISTS birthdate DATE,
+ADD COLUMN IF NOT EXISTS address TEXT;
+
+-- Backfill existing names stored as: Last, First Middle
+UPDATE teacher
+SET
+    teacher_last_name = NULLIF(
+        BTRIM(SPLIT_PART(teacher_name, ',', 1)), ''
+    ),
+    teacher_first_name = NULLIF(
+        SPLIT_PART(BTRIM(SPLIT_PART(teacher_name, ',', 2)), ' ', 1), ''
+    ),
+    teacher_middle_name = NULLIF(
+        REGEXP_REPLACE(
+            BTRIM(SPLIT_PART(teacher_name, ',', 2)),
+            '^[^ ]+[[:space:]]*',
+            ''
+        ), ''
+    )
+WHERE teacher_name LIKE '%,%'
+  AND (
+      teacher_first_name IS NULL
+      OR teacher_last_name IS NULL
+  );
+
+--- for commit
