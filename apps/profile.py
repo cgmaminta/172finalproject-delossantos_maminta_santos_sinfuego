@@ -25,18 +25,34 @@ def records(data):
 
 
 def date_value(value):
-    if value is None:
+    if display_value(value) == "-":
         return ""
     if hasattr(value, "strftime"):
-        return value.strftime("%Y-%m-%d")
+        try:
+            return value.strftime("%Y-%m-%d")
+        except (TypeError, ValueError):
+            return ""
     return str(value)[:10]
+
+
+def display_value(value):
+    """Convert database values (including pandas NaN/NaT) into safe text."""
+    if value is None:
+        return "-"
+    try:
+        if value != value:  # NaN / NaT
+            return "-"
+    except (TypeError, ValueError):
+        pass
+    text = str(value).strip()
+    return text if text and text.lower() not in {"nat", "nan", "none"} else "-"
 
 
 def field(label, value):
     return html.Div([
         html.Div(label, className="fw-semibold text-muted small mb-1"),
         html.Div(
-            value if value not in (None, "") else "-",
+            display_value(value),
             className="border rounded bg-light px-3 py-2",
             style={"minHeight": "40px", "overflowWrap": "anywhere"}
         )
@@ -59,6 +75,37 @@ def get_employee(employee_id):
         ]
     )
     return df.iloc[0].to_dict() if df is not None and not df.empty else None
+
+
+def get_employee_id(userid, user=None):
+    """Resolve the employee linked to a login account.
+
+    access.get_user() does not consistently include employee_id, so use the
+    users-to-teacher relationship stored in users.employee_id as a fallback.
+    """
+    if user:
+        employee_id = user.get("employeeid") or user.get("employee_id")
+        if employee_id is not None:
+            return employee_id
+
+    if userid is None:
+        return None
+
+    df = db.getDataFromDB(
+        """
+        SELECT employee_id
+        FROM users
+        WHERE user_id = %s
+          AND COALESCE(user_delete_ind, FALSE) = FALSE
+        """,
+        [userid],
+        ["employee_id"]
+    )
+
+    if df is None or df.empty:
+        return None
+
+    return df.iloc[0].get("employee_id")
 
 
 def combined_name(first, middle, last):
@@ -151,49 +198,62 @@ layout = html.Div([
     Output("prof_info", "children"),
     Input("url", "pathname"),
     Input("prof_refresh", "data"),
-    State("currentuserid", "data")
+    Input("currentuserid", "data")
 )
 def render_profile(pathname, refresh, userid):
-
     if pathname != PAGE_PATH:
         raise PreventUpdate
 
     user = access.get_user(userid)
     if user is None:
-        return dbc.Alert("Unable to retrieve your profile.", color="danger")
+        return dbc.Alert(
+            "Unable to retrieve your profile. Please sign out and sign in again.",
+            color="danger"
+        )
 
-    employee = get_employee(user["employeeid"])
+    employee_id = get_employee_id(userid, user)
+    if employee_id is None:
+        return dbc.Alert(
+            "Your account is not linked to an employee record. Please contact the administrator.",
+            color="danger"
+        )
+
+    employee = get_employee(employee_id)
     if employee is None:
-        return dbc.Alert("Employee record not found.", color="danger")
+        return dbc.Alert(
+            "Your employee record could not be found. Please contact the administrator.",
+            color="danger"
+        )
 
-    designation = access.DESIGNATIONS.get(user["designation"], "-")
+    role = str(user.get("designation") or "").strip().lower()
+    designation = access.DESIGNATIONS.get(role, role.replace("_", " ").title() or "-")
+    birthdate = date_value(employee.get("birthdate"))
+    if birthdate:
+        try:
+            from datetime import datetime
+            birthdate = datetime.strptime(birthdate, "%Y-%m-%d").strftime("%B %d, %Y")
+        except (TypeError, ValueError):
+            pass
 
     employee_card = dbc.Card([
         dbc.CardHeader(dbc.Row([
             dbc.Col(html.H5("Employee Information", className="fw-bold mb-0")),
             dbc.Col(
                 dbc.Button(
-                    "Edit Information",
-                    id="prof_emp_edit",
-                    color="primary",
-                    outline=True,
-                    size="sm"
+                    "Edit Information", id="prof_emp_edit", color="primary",
+                    outline=True, size="sm"
                 ),
                 width="auto"
             )
         ], align="center")),
         dbc.CardBody([
-            field("First Name", employee["first_name"]),
-            field("Middle Name", employee["middle_name"]),
-            field("Last Name", employee["last_name"]),
+            field("First Name", employee.get("first_name")),
+            field("Middle Name", employee.get("middle_name")),
+            field("Last Name", employee.get("last_name")),
             field("Designation", designation),
-            field("Contact Number", employee["contact_number"]),
-            field(
-                "Birthday",
-                employee["birthdate"].strftime("%B %d, %Y")
-                if employee["birthdate"] else "-"
-            ),
-            field("Address", employee["address"]),
+            field("Contact Number", employee.get("contact_number")),
+            field("Birthday", birthdate),
+            field("Address", employee.get("address")),
         ])
     ], className="shadow-sm")
 
@@ -202,24 +262,21 @@ def render_profile(pathname, refresh, userid):
             dbc.Col(html.H5("Account Information", className="fw-bold mb-0")),
             dbc.Col(
                 dbc.Button(
-                    "Edit Account",
-                    id="prof_account_edit",
-                    color="primary",
-                    outline=True,
-                    size="sm"
+                    "Edit Account", id="prof_account_edit", color="primary",
+                    outline=True, size="sm"
                 ),
                 width="auto"
             )
         ], align="center")),
         dbc.CardBody([
-            field("Username", user["username"]),
+            field("Username", user.get("username")),
             field("Password", "••••••••"),
         ])
     ], className="shadow-sm")
 
     extra = html.Div()
 
-    if user["designation"] == "teacher":
+    if role == "teacher":
         classes = db.getDataFromDB(
             """
             SELECT pc.grade_level, sc.student_section
@@ -230,18 +287,20 @@ def render_profile(pathname, refresh, userid):
               AND COALESCE(sc.class_archive_ind, FALSE) = FALSE
             ORDER BY pc.grade_level, sc.student_section
             """,
-            [user["employeeid"]],
+            [employee_id],
             ["grade_level", "student_section"]
         )
 
         items = []
-        if classes is not None:
+        if classes is not None and hasattr(classes, "iterrows"):
             for _, row in classes.iterrows():
-                items.append(
-                    dbc.ListGroupItem(
-                        f"Grade {int(row['grade_level'])} - {row['student_section']}"
-                    )
-                )
+                grade = display_value(row.get("grade_level"))
+                try:
+                    grade = str(int(float(grade))) if grade != "-" else "-"
+                except (TypeError, ValueError):
+                    pass
+                section = display_value(row.get("student_section"))
+                items.append(dbc.ListGroupItem(f"Grade {grade} - {section}"))
 
         extra = dbc.Card([
             dbc.CardHeader(html.H5("My Sections", className="fw-bold mb-0")),
@@ -251,11 +310,15 @@ def render_profile(pathname, refresh, userid):
             )
         ], className="shadow-sm mt-4")
 
-    elif user["designation"] == "principal":
+    elif role == "principal":
         extra = dbc.Alert(
             "You have access to all modules and sections.",
-            color="info",
-            className="mt-4"
+            color="info", className="mt-4"
+        )
+    elif role in {"nurse", "coordinator"}:
+        extra = dbc.Alert(
+            "Your account has administrative module access based on your designation.",
+            color="info", className="mt-4"
         )
 
     return html.Div([
@@ -304,7 +367,11 @@ def toggle_employee_modal(edit_clicks, cancel_clicks, userid):
     if user is None:
         raise PreventUpdate
 
-    employee = get_employee(user["employeeid"])
+    employee_id = get_employee_id(userid, user)
+    if employee_id is None:
+        raise PreventUpdate
+
+    employee = get_employee(employee_id)
     if employee is None:
         raise PreventUpdate
 
@@ -358,6 +425,13 @@ def save_employee(
     if user is None:
         raise PreventUpdate
 
+    employee_id = get_employee_id(userid, user)
+    if employee_id is None:
+        return True, dbc.Alert(
+            "Your account is not linked to an employee record. Please contact the administrator.",
+            color="danger"
+        ), refresh
+
     full_name = combined_name(first, middle, last)
 
     db.modifyDB(
@@ -380,7 +454,7 @@ def save_employee(
             contact.strip() if contact and contact.strip() else None,
             birthdate or None,
             address.strip() if address and address.strip() else None,
-            user["employeeid"]
+            employee_id
         ]
     )
 

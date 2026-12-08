@@ -15,6 +15,7 @@ from dash.exceptions import PreventUpdate
 
 from app import app
 from apps import dbconnect as db
+from apps import access
 from apps.academic_year import (
     QUARTERS,
     default_quarter,
@@ -185,8 +186,9 @@ def toggle_nav(quarter):
     Input("pem_quarter", "value"),
     Input("pem_grade", "value"),
     Input("url", "pathname"),
+    State("currentuserid", "data"),
 )
-def render_classes(year, quarter, grade, pathname):
+def render_classes(year, quarter, grade, pathname, userid):
     if not on_page(pathname) or not year or quarter not in QUARTERS:
         raise PreventUpdate
 
@@ -210,7 +212,13 @@ def render_classes(year, quarter, grade, pathname):
                 ".",
             ], color="warning", className="py-2")
 
+        user = access.get_user(userid)
+        employee_id = user["employeeid"] if user and user["designation"] == "teacher" else None
         params = [start, start, end, end, year]
+        teacher_clause = ""
+        if employee_id is not None:
+            teacher_clause = "AND sc.employee_id = %s"
+            params.append(employee_id)
         grade_clause = ""
         if grade not in (None, "", "all"):
             grade_clause = "AND sc.grade_level = %s"
@@ -238,6 +246,7 @@ def render_classes(year, quarter, grade, pathname):
                 WHERE sc.school_year = %s
                   AND COALESCE(sc.class_delete_ind, FALSE) = FALSE
                   AND COALESCE(sc.class_archive_ind, FALSE) = FALSE
+                  {teacher_clause}
                   {grade_clause}
                 ORDER BY sc.grade_level, LOWER(sc.student_section)""",
             params,

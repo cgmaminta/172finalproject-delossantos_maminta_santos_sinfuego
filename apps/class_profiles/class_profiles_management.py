@@ -38,7 +38,9 @@ def get_teacher_options():
     sql = """
         SELECT employee_id, teacher_name
         FROM teacher
-        WHERE COALESCE(teacher_delete_ind, FALSE) = FALSE
+        WHERE LOWER(BTRIM(designation)) = 'teacher'
+          AND COALESCE(employee_active, FALSE) = TRUE
+          AND COALESCE(teacher_delete_ind, FALSE) = FALSE
         ORDER BY teacher_name
     """
     df = db.getDataFromDB(sql, [], ["employee_id", "teacher_name"])
@@ -488,6 +490,7 @@ def is_principal(userid):
         Output("end_year_btn", "title"),
         Output("reopen_year_btn", "disabled"),
         Output("reopen_year_btn", "title"),
+        Output("qd_open_btn", "style"),
     ],
     [
         Input("class_year_filter", "value"),
@@ -506,7 +509,10 @@ def update_year_controls(selected_year, _year_refresh, userid):
         else ""
     )
 
-    principal = is_principal(userid)
+    user = access.get_user(userid)
+    principal = user is not None and user.get("designation") == "principal"
+    is_teacher = user is not None and user.get("designation") == "teacher"
+    quarter_button_style = {"display": "none"} if is_teacher else {}
 
     # Only the principal can end a year, and only the current year can be ended.
     if not principal:
@@ -533,7 +539,8 @@ def update_year_controls(selected_year, _year_refresh, userid):
     else:
         reopen_disabled, reopen_hint = False, f"Reopen academic year {latest_ended}"
 
-    return status, ended, end_disabled, hint, reopen_disabled, reopen_hint
+    return (status, (not principal or ended), end_disabled, hint,
+            reopen_disabled, reopen_hint, quarter_button_style)
 
 
 # =============================================================================
@@ -793,6 +800,7 @@ def reopen_academic_year(open_clicks, confirm_clicks, refresh_value, userid):
         State("class_section", "value"),
         State("class_teacher_dropdown", "value"),
         State("editing_class_id", "data"),
+        State("currentuserid", "data"),
     ],
 )
 def manage_class_profiles(
@@ -808,11 +816,15 @@ def manage_class_profiles(
     section,
     teacher_id,
     editing_class_id,
+    userid,
 ):
     if not pathname or pathname.rstrip("/") != PAGE_PATH.rstrip("/"):
         raise PreventUpdate
 
     trigger_id = get_triggered_component()
+    user = access.get_user(userid)
+    is_principal_user = user is not None and user.get("designation") == "principal"
+    employee_scope = access.scope_employee_id(user)
     triggered = callback_context.triggered
     triggered_value = triggered[0].get("value") if triggered else None
 
@@ -835,8 +847,21 @@ def manage_class_profiles(
     modal_title = "Create a Class"
     editing_id_output = editing_class_id
 
+    # Only the principal may create, edit, or assign classes.
+    # Teachers can view their own assigned sections only.
+    is_class_mutation = (
+        trigger_id in ("add_class_btn", "class_modal_save_btn")
+        or (isinstance(trigger_id, dict) and trigger_id.get("type") == "edit_class")
+    )
+    if is_class_mutation and not is_principal_user:
+        alert_text = "Only the principal can create or edit classes."
+        alert_color = "warning"
+        alert_open = True
+        modal_open = False
+        editing_id_output = None
+
     # ADD CLASS
-    if trigger_id == "add_class_btn":
+    elif trigger_id == "add_class_btn":
         modal_open = True
         teacher_options = get_teacher_options()
         grade_output = None
@@ -859,8 +884,9 @@ def manage_class_profiles(
             FROM student_class
             WHERE class_id = %s
               AND COALESCE(class_delete_ind, FALSE) = FALSE
+              AND (%s IS NULL OR employee_id = %s)
             """,
-            [class_id_to_edit],
+            [class_id_to_edit, employee_scope, employee_scope],
             ["grade_level", "student_section", "school_year", "employee_id"],
         )
 
@@ -1006,10 +1032,11 @@ def manage_class_profiles(
            AND COALESCE(pe.enrolment_status, TRUE) = TRUE
         WHERE COALESCE(sc.class_delete_ind, FALSE) = FALSE
           AND sc.school_year = %s
+          AND (%s IS NULL OR sc.employee_id = %s)
         GROUP BY sc.class_id, sc.grade_level, sc.student_section, t.teacher_name
         ORDER BY sc.grade_level, LOWER(sc.student_section)
         """,
-        [selected_year],
+        [selected_year, employee_scope, employee_scope],
         ["class_id", "grade_level", "student_section", "teacher_name", "student_count"],
     )
 
@@ -1017,7 +1044,11 @@ def manage_class_profiles(
         empty_message = (
             "No classes were recorded for this academic year."
             if not year_is_open
-            else "No classes yet for this academic year. Click 'Add a Class' to get started."
+            else (
+                "No classes are assigned to you for this academic year."
+                if not is_principal_user
+                else "No classes yet for this academic year. Click 'Add a Class' to get started."
+            )
         )
         class_content = dbc.Alert(empty_message, color="info", className="m-0")
 
@@ -1049,7 +1080,7 @@ def manage_class_profiles(
                 )
             ]
 
-            if year_is_open:
+            if year_is_open and is_principal_user:
                 actions.extend(
                     [
                         dbc.Button(
@@ -1149,14 +1180,23 @@ def _parse_date(value):
         State("class_year_filter", "value"),
         *[State(i, "value") for i in QD_START],
         *[State(i, "value") for i in QD_END],
+        State("currentuserid", "data"),
     ],
     prevent_initial_call=True,
 )
-def manage_quarter_dates(open_clicks, cancel_clicks, save_clicks, year, *date_values):
+def manage_quarter_dates(open_clicks, cancel_clicks, save_clicks, year, *callback_values):
+    userid = callback_values[-1]
+    date_values = callback_values[:-1]
     trigger_id = get_triggered_component()
     triggered = callback_context.triggered
     if not triggered or not triggered[0].get("value"):
         raise PreventUpdate
+
+    user = access.get_user(userid)
+    if user is None or user.get("designation") == "teacher":
+        return (False, no_update, *([no_update] * (2 * len(QUARTERS))),
+                "Teachers are not permitted to change quarter dates.",
+                "danger", True, no_update, no_update, no_update)
 
     year = year or get_current_school_year()
     title = f"Quarter Dates: {year}"
@@ -1221,6 +1261,7 @@ def manage_quarter_dates(open_clicks, cancel_clicks, save_clicks, year, *date_va
     [
         State("pending_delete_class_id", "data"),
         State("class_profile_refresh_store", "data"),
+        State("currentuserid", "data"),
     ],
     prevent_initial_call=True,
 )
@@ -1229,7 +1270,12 @@ def manage_class_status(
     confirm_clicks,
     pending_delete_id,
     refresh_value,
+    userid,
 ):
+    user = access.get_user(userid)
+    if user is None or user.get("designation") != "principal":
+        raise PreventUpdate
+
     trigger_id = get_triggered_component()
 
     if trigger_id is None:

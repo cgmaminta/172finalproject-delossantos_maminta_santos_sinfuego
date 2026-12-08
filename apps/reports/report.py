@@ -23,6 +23,7 @@ from dash.exceptions import PreventUpdate
 
 from app import app
 from apps import dbconnect as db
+from apps import access
 from apps.academic_year import (
     QUARTERS,
     default_quarter,
@@ -200,6 +201,9 @@ def scope(f):
     if f["grade"]:
         clauses.append("sc.grade_level = %s")
         params.append(int(f["grade"]))
+    if f.get("employee_id") is not None:
+        clauses.append("sc.employee_id = %s")
+        params.append(f["employee_id"])
     return " AND ".join(clauses), params
 
 
@@ -991,9 +995,12 @@ def rp_toggle_options(tab):
 
 
 def make_filters(year, grade, start, end,
-                 min_absences, min_rate, flagged_only):
+                 min_absences, min_rate, flagged_only, userid):
     default_start, default_end = year_range(year)
+    user = access.get_user(userid)
+    employee_id = user["employeeid"] if user and user["designation"] == "teacher" else None
     return {
+        "employee_id": employee_id,
         "year": year,
         "grade": None if grade in (None, "", "all") else grade,
         "start": parse_date(start, default_start),
@@ -1012,6 +1019,7 @@ FILTER_INPUTS = [
     Input("rp_min_absences", "value"),
     Input("rp_min_rate", "value"),
     Input("rp_flagged_only", "value"),
+    State("currentuserid", "data"),
 ]
 
 
@@ -1022,12 +1030,12 @@ FILTER_INPUTS = [
     *FILTER_INPUTS,
 )
 def rp_render(pathname, tab, year, grade, start, end,
-              min_absences, min_rate, flagged_only):
+              min_absences, min_rate, flagged_only, userid):
     if pathname != PATH or not year or tab not in BUILDERS:
         raise PreventUpdate
 
     filters = make_filters(year, grade, start, end,
-                           min_absences, min_rate, flagged_only)
+                           min_absences, min_rate, flagged_only, userid)
     try:
         result = BUILDERS[tab](filters)
     except Exception as exc:
@@ -1055,15 +1063,16 @@ def rp_render(pathname, tab, year, grade, start, end,
     State("rp_min_absences", "value"),
     State("rp_min_rate", "value"),
     State("rp_flagged_only", "value"),
+    State("currentuserid", "data"),
     prevent_initial_call=True,
 )
 def rp_export(n_clicks, tab, year, grade, start, end,
-              min_absences, min_rate, flagged_only):
+              min_absences, min_rate, flagged_only, userid):
     if not n_clicks or not year or tab not in BUILDERS:
         raise PreventUpdate
 
     filters = make_filters(year, grade, start, end,
-                           min_absences, min_rate, flagged_only)
+                           min_absences, min_rate, flagged_only, userid)
     result = BUILDERS[tab](filters)
     if result is None:
         raise PreventUpdate

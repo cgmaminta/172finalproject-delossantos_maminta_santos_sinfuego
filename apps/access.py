@@ -5,9 +5,12 @@ from apps import dbconnect as db
 ACCESS = {
     'principal':   ['home', 'profile', 'users', 'health', 'reports',
                     'class_profiles', 'student_details', 'daily_log', 'meal_plans'],
-    'teacher':     ['home', 'profile', 'class_profiles', 'student_details', 'daily_log'],
-    'nurse':       ['home', 'profile', 'health', 'reports'],
-    'coordinator': ['home', 'profile', 'health', 'reports'],
+    'teacher':     ['home', 'profile', 'class_profiles', 'student_details', 'daily_log',
+                    'health', 'reports', 'meal_plans'],
+    'nurse':       ['home', 'profile', 'users', 'health', 'reports',
+                    'class_profiles', 'student_details', 'daily_log', 'meal_plans'],
+    'coordinator': ['home', 'profile', 'users', 'health', 'reports',
+                    'class_profiles', 'student_details', 'daily_log', 'meal_plans'],
 }
 
 DESIGNATIONS = {
@@ -91,10 +94,11 @@ def get_user(userid):
 
 
 def my_class_ids(user):
-    # Classes a teacher handles. The principal gets None, which means "all classes".
+    # Classes a teacher handles. The principal, nurse, and coordinator get
+    # None, which means they can view all classes.
     if user is None:
         return []
-    if user['designation'] == 'principal':
+    if user['designation'] in ('principal', 'nurse', 'coordinator'):
         return None
     if user['designation'] != 'teacher':
         return []
@@ -130,7 +134,7 @@ def can_view_class(user, class_id):
     # Who may open a class page
     if user is None:
         return False
-    if user['designation'] == 'principal':
+    if user['designation'] in ('principal', 'nurse', 'coordinator'):
         return True
     if user['designation'] == 'teacher':
         return TEACHERS_VIEW_ALL_SECTIONS or can_edit_class(user, class_id)
@@ -144,7 +148,7 @@ def scope_employee_id(user):
     # -1    = sees nothing
     if user is None:
         return -1
-    if user['designation'] == 'principal':
+    if user['designation'] in ('principal', 'nurse', 'coordinator'):
         return None
     if user['designation'] == 'teacher':
         return None if TEACHERS_VIEW_ALL_SECTIONS else user['employeeid']
@@ -156,7 +160,7 @@ def own_employee_id(user):
     # Used by the Student Directory, which only lists a teacher's own students.
     if user is None:
         return -1
-    if user['designation'] == 'principal':
+    if user['designation'] in ('principal', 'nurse', 'coordinator'):
         return None
     if user['designation'] == 'teacher':
         return user['employeeid']

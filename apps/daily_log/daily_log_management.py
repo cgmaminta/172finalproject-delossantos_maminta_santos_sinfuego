@@ -8,6 +8,8 @@ from dash.exceptions import PreventUpdate
 
 from app import app
 from apps import dbconnect as db
+from apps import access
+from apps.school_health_records.student_health_records import classify_percentile, numeric
 from apps.academic_year import (
     QUARTERS,
     default_quarter,
@@ -235,12 +237,15 @@ def dl_load_meals(log_date, pathname):
     Input('dl_refresh', 'data'),
     Input('url', 'pathname'),
     Input('dl_year', 'value'),
+    State('currentuserid', 'data'),
 )
-def dl_load_summary(log_date, _refresh, pathname, year):
+def dl_load_summary(log_date, _refresh, pathname, year, userid):
     if pathname != PATH or not log_date or not year:
         raise PreventUpdate
 
     log_day = datetime.date.fromisoformat(log_date)
+    user = access.get_user(userid)
+    employee_id = access.scope_employee_id(user)
 
     sql = """
         SELECT COUNT(*) AS enrolled,
@@ -251,13 +256,21 @@ def dl_load_summary(log_date, _refresh, pathname, year):
             JOIN student_class sc ON sc.class_id = pe.class_id
                   AND sc.school_year = %s
                   AND COALESCE(sc.class_delete_ind, FALSE) = FALSE
+            JOIN LATERAL (
+                SELECT h.z_score
+                FROM health_record h
+                WHERE h.student_lrn = pe.student_lrn
+                ORDER BY h.record_date DESC NULLS LAST, h.record_id DESC
+                LIMIT 1
+            ) hr ON hr.z_score < -1.6448536269514722
             LEFT JOIN daily_log dl
                    ON dl.enrolment_id = pe.enrolment_id
                   AND dl.log_date::date = %s
         WHERE COALESCE(pe.enrolment_status, TRUE) = TRUE
           AND COALESCE(s.student_delete_ind, FALSE) = FALSE
+          AND (%s IS NULL OR sc.employee_id = %s)
     """
-    df = db.getDataFromDB(sql, [year, log_day], ['enrolled', 'present', 'absent'])
+    df = db.getDataFromDB(sql, [year, log_day, employee_id, employee_id], ['enrolled', 'present', 'absent'])
 
     if df is None or df.empty:
         return ''
@@ -297,12 +310,15 @@ def dl_load_summary(log_date, _refresh, pathname, year):
     Input('dl_refresh', 'data'),
     Input('url', 'pathname'),
     Input('dl_year', 'value'),
+    State('currentuserid', 'data'),
 )
-def dl_load_list(log_date, _refresh, pathname, year):
+def dl_load_list(log_date, _refresh, pathname, year, userid):
     if pathname != PATH or not log_date or not year:
         raise PreventUpdate
 
     log_day = datetime.date.fromisoformat(log_date)
+    user = access.get_user(userid)
+    employee_id = access.scope_employee_id(user)
 
     sql = """
         SELECT pe.enrolment_id,
@@ -310,7 +326,8 @@ def dl_load_list(log_date, _refresh, pathname, year):
                s.student_last_name,
                sc.grade_level AS grade,
                sc.student_section AS section,
-               dl.attendance_status AS status
+               dl.attendance_status AS status,
+               lr.z_score
         FROM program_enrolment pe
             JOIN student s ON s.student_lrn = pe.student_lrn
             JOIN student_class sc ON sc.class_id = pe.class_id
@@ -319,18 +336,30 @@ def dl_load_list(log_date, _refresh, pathname, year):
             LEFT JOIN daily_log dl
                    ON dl.enrolment_id = pe.enrolment_id
                   AND dl.log_date::date = %s
+            LEFT JOIN LATERAL (
+                SELECT h.z_score
+                FROM health_record h
+                WHERE h.student_lrn = pe.student_lrn
+                ORDER BY h.record_date DESC NULLS LAST, h.record_id DESC
+                LIMIT 1
+            ) lr ON TRUE
         WHERE COALESCE(pe.enrolment_status, TRUE) = TRUE
           AND COALESCE(s.student_delete_ind, FALSE) = FALSE
+          AND (%s IS NULL OR sc.employee_id = %s)
         ORDER BY sc.grade_level, sc.student_section, LOWER(s.student_last_name)
     """
     df = db.getDataFromDB(
         sql,
-        [year, log_day],
-        ['enrolment_id', 'lrn', 'last_name', 'grade', 'section', 'status'],
+        [year, log_day, employee_id, employee_id],
+        ['enrolment_id', 'lrn', 'last_name', 'grade', 'section', 'status', 'z_score'],
     )
 
     if df is None or df.empty:
         return dbc.Alert('No enrolled students for this academic year.', color='info', className='m-0')
+
+    df = df[df['z_score'].map(lambda z: classify_percentile(numeric(z))[1] == 'High')]
+    if df.empty:
+        return dbc.Alert('No high-risk students are enrolled for this academic year.', color='info', className='m-0')
 
     locked = is_year_ended(year)
     small = {'padding': '0.1rem 0.5rem', 'fontSize': '0.8rem', 'lineHeight': '1.4'}
