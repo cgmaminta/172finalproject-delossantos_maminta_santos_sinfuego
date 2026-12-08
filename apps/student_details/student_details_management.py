@@ -62,7 +62,7 @@ def birthdate_to_input(value):
 
 
 def parse_birthdate(value):
-    """Return (date, error). The birthdate is optional (None when blank)."""
+    """Return (date, error). Blank gives (None, None); callers that require it check separately."""
     if value is None or str(value).strip() == "":
         return None, None
     try:
@@ -157,7 +157,7 @@ layout = html.Div(
                             dismissable=True,
                             className="mb-3",
                         ),
-                        dbc.Label("LRN (12 digits)", className="fw-bold"),
+                        dbc.Label("LRN (12 digits) *", className="fw-bold"),
                         dbc.Input(
                             id="sdm_lrn",
                             type="text",
@@ -170,14 +170,14 @@ layout = html.Div(
                             [
                                 dbc.Col(
                                     [
-                                        dbc.Label("Last Name", className="fw-bold"),
+                                        dbc.Label("Last Name *", className="fw-bold"),
                                         dbc.Input(id="sdm_last_name", type="text", maxLength=70),
                                     ],
                                     md=4,
                                 ),
                                 dbc.Col(
                                     [
-                                        dbc.Label("First Name", className="fw-bold"),
+                                        dbc.Label("First Name *", className="fw-bold"),
                                         dbc.Input(id="sdm_first_name", type="text", maxLength=70),
                                     ],
                                     md=4,
@@ -196,7 +196,7 @@ layout = html.Div(
                             [
                                 dbc.Col(
                                     [
-                                        dbc.Label("Birthdate", className="fw-bold"),
+                                        dbc.Label("Birthdate *", className="fw-bold"),
                                         dbc.Input(
                                             id="sdm_birthdate",
                                             type="date",
@@ -208,7 +208,7 @@ layout = html.Div(
                                 ),
                                 dbc.Col(
                                     [
-                                        dbc.Label("Sex", className="fw-bold"),
+                                        dbc.Label("Sex *", className="fw-bold"),
                                         dbc.Select(
                                             id="sdm_sex",
                                             options=[
@@ -223,7 +223,7 @@ layout = html.Div(
                             ],
                             className="mb-3",
                         ),
-                        dbc.Label("Address", className="fw-bold"),
+                        dbc.Label("Address *", className="fw-bold"),
                         dbc.Input(id="sdm_address", type="text", maxLength=90),
                     ]
                 ),
@@ -297,8 +297,7 @@ def load_students(pathname, search, sex_filter, _r1, _r2, userid):
         LEFT JOIN student_class sc
                ON sc.class_id = pe.class_id
               AND COALESCE(sc.class_delete_ind, FALSE) = FALSE
-              AND sc.cycle_id IN (SELECT cycle_id FROM program_cycle
-                                  WHERE semester LIKE %s)
+              AND sc.school_year = %s
         WHERE COALESCE(s.student_delete_ind, FALSE) = FALSE
           AND (
                 %s = ''
@@ -334,7 +333,7 @@ def load_students(pathname, search, sex_filter, _r1, _r2, userid):
     """
     df = db.getDataFromDB(
         sql,
-        [f"{get_current_school_year()} - %",
+        [get_current_school_year(),
          search_text, like_value, like_value, like_value, sex_value, sex_value,
          own, own],
         [
@@ -537,16 +536,31 @@ def manage_edit_modal(
         last_value = clean_text(last_name)
         first_value = clean_text(first_name)
         middle_value = clean_text(middle_name)
+        sex_value = clean_text(sex)
+        address_value = clean_text(address)
         birth_value, birth_error = parse_birthdate(birthdate)
 
-        if not is_valid_lrn(lrn_text):
+        # Required: LRN, last name, first name, birthdate, sex, address.
+        if not lrn_text:
+            modal_alert = ("Please enter the student's LRN.", "warning", True)
+            modal_open = True
+        elif not is_valid_lrn(lrn_text):
             modal_alert = ("LRN must be exactly 12 digits.", "warning", True)
             modal_open = True
         elif not last_value or not first_value:
             modal_alert = ("Please enter the student's last name and first name.", "warning", True)
             modal_open = True
+        elif not clean_text(birthdate):
+            modal_alert = ("Please enter the student's birthdate.", "warning", True)
+            modal_open = True
         elif birth_error:
             modal_alert = (birth_error, "warning", True)
+            modal_open = True
+        elif not sex_value:
+            modal_alert = ("Please select the student's sex.", "warning", True)
+            modal_open = True
+        elif not address_value:
+            modal_alert = ("Please enter the student's address.", "warning", True)
             modal_open = True
         else:
             try:
@@ -580,7 +594,7 @@ def manage_edit_modal(
                     """,
                     [
                         new_lrn, last_value, first_value, middle_value, birth_value,
-                        clean_text(sex), clean_text(address), old_lrn,
+                        sex_value, address_value, old_lrn,
                     ],
                 )
                 page_alert = ("Student updated successfully.", "success", True)

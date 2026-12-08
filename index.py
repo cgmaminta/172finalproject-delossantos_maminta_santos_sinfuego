@@ -15,7 +15,7 @@ from apps import home, signup, login
 from apps.class_profiles import class_profiles_management
 from apps.student_details import student_details_management, student_details_management_profile
 from apps.daily_log import daily_log_management, daily_log_management_profile
-from apps.meal_plans import meal_plans_management, meal_plans_management_profile
+from apps.meal_plans import meal_plans_management
 from apps.school_health_records import health_records_management, health_records_management_profile, student_health_records
 from apps.reports import report
 
@@ -166,9 +166,6 @@ def displaypage(pathname, userid, sessionlogout):
 
         elif pathname == "/meal_plans/meal_plans_management":
             returnlayout = meal_plans_management.layout
-
-        elif pathname == "/meal_plans/meal_plans_management_profile":
-            returnlayout = meal_plans_management_profile.layout
 
         else:
             returnlayout = "404: request not found"

@@ -14,7 +14,13 @@ from dash.exceptions import PreventUpdate
 
 from app import app
 from apps import dbconnect as db
-from apps.academic_year import age_months_sql
+from apps.academic_year import (
+    QUARTERS,
+    age_months_sql,
+    fmt_period,
+    get_quarter_periods,
+    is_year_ended,
+)
 from apps.class_profiles.class_profiles_management import get_triggered_component
 
 # Get the directory where this Python file is located
@@ -35,11 +41,12 @@ GIRLS_REFERENCE = pd.read_excel(
 # print(GIRLS_REFERENCE.head())
 
 PATH_PREFIX = "/school_health_records/student_health_records/"
-BACK_PATH = "/school_health_records/health_records_management_profile"
+BACK_PATH = "/school_health_records/health_records_management"
 
 
 def parse_route(pathname):
-    """Route format: /school_health_records/student_health_records/<cycle_id>/<class_id>."""
+    """Route: /school_health_records/student_health_records/<quarter_no>/<class_id>
+    where quarter_no is 1-4 (1st to 4th Quarter) of the class's school year."""
     if not pathname or not pathname.startswith(PATH_PREFIX):
         return None, None
     parts = pathname.rstrip("/").split("/")
@@ -50,6 +57,34 @@ def parse_route(pathname):
 
 def parse_cycle_id(pathname):
     return parse_route(pathname)[0]
+
+
+def quarter_context(pathname):
+    """School year, quarter and its configured dates for the open page (or None)."""
+    quarter_no, class_id = parse_route(pathname)
+    if class_id is None or quarter_no is None or not 1 <= quarter_no <= len(QUARTERS):
+        return None
+    df = db.getDataFromDB(
+        """SELECT school_year FROM student_class
+           WHERE class_id = %s AND COALESCE(class_delete_ind, FALSE) = FALSE""",
+        [class_id], ["school_year"])
+    if df is None or df.empty:
+        return None
+    year = clean_text(df.iloc[0]["school_year"])
+    quarter = QUARTERS[quarter_no - 1]
+    start, end = get_quarter_periods(year)[quarter]
+    if start is None or end is None:
+        start = end = None
+    return {"year": year, "quarter": quarter, "quarter_no": quarter_no,
+            "class_id": class_id, "start": start, "end": end}
+
+
+def default_record_date(ctx):
+    """Today, kept inside the quarter's dates when they are set."""
+    today = date.today()
+    if ctx and ctx["start"] and ctx["end"]:
+        today = min(max(today, ctx["start"]), ctx["end"])
+    return today.isoformat()
 
 
 
@@ -215,7 +250,16 @@ layout = html.Div(
                   duration=5000),   
 
         dbc.Card([
-            dbc.CardHeader(html.Div(id="pemp_class_heading", className="fw-bold")),
+            dbc.CardHeader(dbc.Row([
+                dbc.Col(html.Div(id="pemp_class_heading", className="fw-bold"),
+                        className="align-self-center"),
+                dbc.Col([
+                    dbc.Button("‹ Previous quarter", id="pemp_prev_q", color="secondary",
+                               outline=True, size="sm"),
+                    dbc.Button("Next quarter ›", id="pemp_next_q", color="secondary",
+                               outline=True, size="sm"),
+                ], width="auto", className="d-flex gap-2"),
+            ], className="align-items-center g-2")),
             dbc.CardBody(html.Div(id="pemp_student_list")),
         ], className="shadow-sm mb-3"),
 
@@ -375,88 +419,128 @@ layout = html.Div(
 )
 
 
+NAV_OFF = (BACK_PATH, "#", True, "#", True)
+
+
 @app.callback(
     [Output("pemp_cycle_title", "children"),
      Output("pemp_class_heading", "children"),
      Output("pemp_student_list", "children"),
-     Output("pemp_back_to_classes", "href")],
+     Output("pemp_back_to_classes", "href"),
+     Output("pemp_prev_q", "href"),
+     Output("pemp_prev_q", "disabled"),
+     Output("pemp_next_q", "href"),
+     Output("pemp_next_q", "disabled")],
     [Input("url", "pathname"), Input("pemp_refresh", "data")],
 )
 def render_selected_class(pathname, _refresh):
-    cycle_id, class_id = parse_route(pathname)
-    if cycle_id is None or class_id is None:
+    quarter_no, class_id = parse_route(pathname)
+    if quarter_no is None or class_id is None:
         raise PreventUpdate
 
+    ctx = quarter_context(pathname)
     class_info = db.getDataFromDB(
-        """SELECT sc.grade_level, sc.student_section, t.teacher_name, pc.semester
+        """SELECT sc.grade_level, sc.student_section, t.teacher_name
            FROM student_class sc
            LEFT JOIN teacher t ON t.employee_id = sc.employee_id
-           LEFT JOIN program_cycle pc ON pc.cycle_id = sc.cycle_id
-           WHERE sc.class_id = %s AND sc.cycle_id = %s
+           WHERE sc.class_id = %s
              AND COALESCE(sc.class_delete_ind, FALSE) = FALSE
              AND COALESCE(sc.class_archive_ind, FALSE) = FALSE""",
-        [class_id, cycle_id], ["grade_level", "student_section", "teacher_name", "semester"])
+        [class_id], ["grade_level", "student_section", "teacher_name"])
 
-    if class_info is None or class_info.empty:
-        return "Class Not Found", "", dbc.Alert("This class is not active in the selected quarter.", color="warning"), BACK_PATH
+    if ctx is None or class_info is None or class_info.empty:
+        return ("Class Not Found", "",
+                dbc.Alert("This class or quarter does not exist.", color="warning"),
+                *NAV_OFF)
 
     row = class_info.iloc[0]
     class_title = f"Grade {int(row['grade_level'])} - {clean_text(row['student_section']) or ''}"
     teacher = clean_text(row["teacher_name"]) or "No teacher assigned"
-    quarter = clean_text(row["semester"]) or f"Quarter {cycle_id}"
+    period = fmt_period((ctx["start"], ctx["end"]))
+    quarter_text = f"{ctx['year']} · {ctx['quarter']}" + (f" ({period})" if period else "")
     heading = html.Div([
         html.H5(class_title, className="fw-bold mb-1"),
-        html.Small(f"{quarter} · Teacher: {teacher}", className="text-muted"),
+        html.Small(f"{quarter_text} · Teacher: {teacher}", className="text-muted"),
     ])
-    return "Student Health Records", heading, load_students(class_id), f"/school_health_records/health_records_management_profile/{cycle_id}"
+
+    notice = None
+    if period is None:
+        notice = dbc.Alert(
+            f"Dates for {ctx['quarter']} have not been set (Class Profiles > Quarter Dates), "
+            "so each student's latest assessment overall is shown.",
+            color="warning", className="py-2")
+
+    base = f"{PATH_PREFIX}"
+    back = f"{BACK_PATH}?year={ctx['year']}&quarter={quarter_no}"
+    return ("Student Health Records", heading,
+            html.Div([notice, load_students(class_id, ctx["start"], ctx["end"])]),
+            back,
+            f"{base}{quarter_no - 1}/{class_id}", quarter_no <= 1,
+            f"{base}{quarter_no + 1}/{class_id}", quarter_no >= len(QUARTERS))
 
 
-def load_students(class_id):
+PRIORITY_COLORS = {"High": "danger", "Medium": "warning", "Low": "success"}
+
+
+def load_students(class_id, start=None, end=None):
+    """Enrolled students with their status for the quarter (start..end)."""
     df = db.getDataFromDB(
         """SELECT s.student_lrn, s.student_last_name, s.student_first_name,
                   s.student_middle_name, s.student_sex::text, pe.enrolment_id,
-                  pe.priority_level,
                   (SELECT COUNT(*) FROM health_record hr
                     WHERE hr.student_lrn = s.student_lrn) AS health_count,
-                  (SELECT hr.nutritional_status FROM health_record hr
-                    WHERE hr.student_lrn = s.student_lrn
-                    ORDER BY hr.record_date DESC NULLS LAST, hr.record_id DESC LIMIT 1) AS latest_status
-           
+                  lr.nutritional_status AS latest_status,
+                  lr.z_score AS latest_z,
+                  lr.record_date AS latest_date
            FROM program_enrolment pe
            JOIN student s ON s.student_lrn = pe.student_lrn
+           LEFT JOIN LATERAL (
+               SELECT h.nutritional_status, h.z_score, h.record_date
+               FROM health_record h
+               WHERE h.student_lrn = s.student_lrn
+                 AND (%s::date IS NULL OR h.record_date::date >= %s::date)
+                 AND (%s::date IS NULL OR h.record_date::date <= %s::date)
+               ORDER BY h.record_date DESC NULLS LAST, h.record_id DESC
+               LIMIT 1
+           ) lr ON TRUE
            WHERE pe.class_id = %s
              AND COALESCE(pe.enrolment_status, TRUE) = TRUE
              AND COALESCE(s.student_delete_ind, FALSE) = FALSE
-           
            ORDER BY LOWER(BTRIM(s.student_last_name)), LOWER(BTRIM(s.student_first_name))""",
-        [class_id], ["student_lrn", "last_name", "first_name", "middle_name",
-                     "sex", "enrolment_id", "priority", "health_count", "latest_status"])
-    
+        [start, start, end, end, class_id],
+        ["student_lrn", "last_name", "first_name", "middle_name", "sex", "enrolment_id",
+         "health_count", "latest_status", "latest_z", "latest_date"])
+
     if df is None or df.empty:
         return dbc.Alert("No active students are enrolled in this class yet.", color="light")
-    
+
     rows = []
-    
     for _, student in df.iterrows():
         lrn = int(student["student_lrn"])
-        has_record = int(student["health_count"] or 0) > 0
-        priority = clean_text(student["priority"]) or "Not set"
-        
+        assessed = clean(student["latest_date"]) is not None
+        priority = classify_percentile(numeric(student["latest_z"]))[1]
+        priority_cell = (dbc.Badge(priority, color=PRIORITY_COLORS[priority],
+                                   text_color="dark" if priority == "Medium" else None)
+                         if priority else dbc.Badge("Not assessed", color="secondary"))
+        assessed_on = str(clean(student["latest_date"]) or "—")[:10]
+
         rows.append(html.Tr([
             html.Td(lrn),
             html.Td(full_name(student["last_name"], student["first_name"], student["middle_name"]),
                     className="fw-semibold"),
             html.Td(clean_text(student["sex"]) or "—"),
-            html.Td(clean_text(student["latest_status"]) or ("Assessment available" if has_record else "No record")),
-            html.Td(priority),
-            html.Td(dbc.Button("View / Add Health Record" if has_record else "Create Health Record",
-                               id={"type": "pemp_health_open", "index": lrn}, # open -> btn
-                               color="info" if has_record else "success",
+            html.Td(clean_text(student["latest_status"]) or "No record this quarter"),
+            html.Td(priority_cell),
+            html.Td(assessed_on),
+            html.Td(dbc.Button("View / Add Health Record" if assessed else "Create Health Record",
+                               id={"type": "pemp_health_open", "index": lrn},
+                               color="info" if assessed else "success",
                                outline=True, size="sm", n_clicks=0)),
         ]))
     return dbc.Table([
         html.Thead(html.Tr([html.Th("LRN"), html.Th("Student"), html.Th("Sex"),
-                            html.Th("Latest Nutritional Status"), html.Th("Priority"),
+                            html.Th("Nutritional Status (this quarter)"),
+                            html.Th("Priority (this quarter)"), html.Th("Assessed On"),
                             html.Th("Health Profile")])),
         html.Tbody(rows),
     ], hover=True, responsive=True, size="sm", className="mb-0 align-middle")
@@ -613,17 +697,18 @@ def health_modal(_open, _cancel, _save, _history_refresh, pathname, current_lrn,
         history = build_history(lrn)
 
         return (True, lrn, f"Health Assessment - {name}", "", "warning", False,
-                date.today().isoformat(), None, None, None, None, None, None,
+                default_record_date(quarter_context(pathname)), None, None, None, None, None, None,
                 None, None, None, None,
                 "Enter height and weight. BMI-for-age Z-score uses the WHO reference and the percentile boundaries supplied for this project. Age is calculated from the student's birthdate.",
                 history)
 
     if trigger == "pemp_health_save":
 
-        cycle_id, class_id = parse_route(pathname)
+        ctx = quarter_context(pathname)
 
-        if current_lrn is None or cycle_id is None or class_id is None:
+        if current_lrn is None or ctx is None:
             raise PreventUpdate
+        class_id = ctx["class_id"]
         # Recalculate server-side; never trust a client-supplied BMI/category.
         h_cm, w_kg = numeric(height), numeric(weight)
         if h_cm is None or h_cm <= 0 or w_kg is None or w_kg <= 0:
@@ -670,20 +755,34 @@ def health_modal(_open, _cancel, _save, _history_refresh, pathname, current_lrn,
             return (True, current_lrn, no_update, "Select an assessment date.", "warning", True,
                     *([no_update] * 13))
 
+        if is_year_ended(ctx["year"]):
+            return (True, current_lrn, no_update,
+                    f"Academic year {ctx['year']} has ended; health records can no longer be added.",
+                    "warning", True, *([no_update] * 13))
+
+        # The assessment belongs to the quarter whose dates contain it.
+        assessed_on = date.fromisoformat(str(record_date)[:10])
+        if ctx["start"] and ctx["end"] and not ctx["start"] <= assessed_on <= ctx["end"]:
+            return (True, current_lrn, no_update,
+                    f"For {ctx['quarter']}, the assessment date must be between "
+                    f"{fmt_period((ctx['start'], ctx['end']))}. Use the quarter buttons on the "
+                    "class page to record into another quarter.",
+                    "warning", True, *([no_update] * 13))
+
         try:
-            # Confirm the student is actively enrolled in a class in this cycle.
+            # Confirm the student is actively enrolled in this class.
             enrol = db.getDataFromDB(
                 """SELECT pe.enrolment_id FROM program_enrolment pe
                    JOIN student_class sc ON sc.class_id = pe.class_id
-                   WHERE pe.student_lrn = %s AND sc.cycle_id = %s AND sc.class_id = %s
+                   WHERE pe.student_lrn = %s AND sc.class_id = %s
                      AND COALESCE(pe.enrolment_status, TRUE) = TRUE
                      AND COALESCE(sc.class_delete_ind, FALSE) = FALSE
                      AND COALESCE(sc.class_archive_ind, FALSE) = FALSE
                    ORDER BY pe.enrolment_id DESC LIMIT 1""",
-                [int(current_lrn), cycle_id, class_id], ["enrolment_id"])
+                [int(current_lrn), class_id], ["enrolment_id"])
             
             if enrol is None or enrol.empty:
-                raise ValueError("This student is no longer actively enrolled in this program cycle.")
+                raise ValueError("This student is no longer actively enrolled in this class.")
             
             enrolment_id = int(enrol.iloc[0]["enrolment_id"])
             

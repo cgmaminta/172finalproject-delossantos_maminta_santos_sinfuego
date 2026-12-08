@@ -9,7 +9,7 @@ from dash.exceptions import PreventUpdate
 from app import app
 from apps import dbconnect as db
 from apps.class_profiles.class_profiles_management import get_triggered_component
-from apps.academic_year import is_year_ended, school_year_from_semester
+from apps.academic_year import is_year_ended
 # >>> ADDED: role-based access
 from apps import access
 
@@ -72,7 +72,7 @@ def birthdate_to_input(value):
 
 
 def parse_birthdate(value):
-    """Return (date, error). The birthdate is optional (None when blank)."""
+    """Return (date, error). Blank gives (None, None); callers that require it check separately."""
     if value is None or str(value).strip() == "":
         return None, None
     try:
@@ -201,7 +201,7 @@ layout = html.Div(
                             dismissable=True,
                             className="mb-3",
                         ),
-                        dbc.Label("LRN (12 digits)", className="fw-bold"),
+                        dbc.Label("LRN (12 digits) *", className="fw-bold"),
                         dbc.Input(
                             id="sd_lrn",
                             type="text",
@@ -214,14 +214,14 @@ layout = html.Div(
                             [
                                 dbc.Col(
                                     [
-                                        dbc.Label("Last Name", className="fw-bold"),
+                                        dbc.Label("Last Name *", className="fw-bold"),
                                         dbc.Input(id="sd_last_name", type="text", maxLength=70),
                                     ],
                                     md=4,
                                 ),
                                 dbc.Col(
                                     [
-                                        dbc.Label("First Name", className="fw-bold"),
+                                        dbc.Label("First Name *", className="fw-bold"),
                                         dbc.Input(id="sd_first_name", type="text", maxLength=70),
                                     ],
                                     md=4,
@@ -240,7 +240,7 @@ layout = html.Div(
                             [
                                 dbc.Col(
                                     [
-                                        dbc.Label("Birthdate", className="fw-bold"),
+                                        dbc.Label("Birthdate *", className="fw-bold"),
                                         dbc.Input(
                                             id="sd_birthdate",
                                             type="date",
@@ -252,7 +252,7 @@ layout = html.Div(
                                 ),
                                 dbc.Col(
                                     [
-                                        dbc.Label("Sex", className="fw-bold"),
+                                        dbc.Label("Sex *", className="fw-bold"),
                                         dbc.Select(
                                             id="sd_sex",
                                             options=[
@@ -267,7 +267,7 @@ layout = html.Div(
                             ],
                             className="mb-3",
                         ),
-                        dbc.Label("Address", className="fw-bold"),
+                        dbc.Label("Address *", className="fw-bold"),
                         dbc.Input(
                             id="sd_address",
                             type="text",
@@ -330,9 +330,8 @@ def load_class_header(pathname, userid):
         return "Access denied", "You can only view sections you handle.", True
 
     sql = """
-        SELECT sc.grade_level, sc.student_section, pc.semester, t.teacher_name
+        SELECT sc.grade_level, sc.student_section, sc.school_year, t.teacher_name
         FROM student_class sc
-        LEFT JOIN program_cycle pc ON sc.cycle_id = pc.cycle_id
         LEFT JOIN teacher t ON sc.employee_id = t.employee_id
         WHERE sc.class_id = %s
           AND COALESCE(sc.class_delete_ind, FALSE) = FALSE
@@ -340,7 +339,7 @@ def load_class_header(pathname, userid):
     df = db.getDataFromDB(
         sql,
         [class_id],
-        ["grade_level", "student_section", "semester", "teacher_name"],
+        ["grade_level", "student_section", "school_year", "teacher_name"],
     )
 
     if df is None or df.empty:
@@ -352,7 +351,7 @@ def load_class_header(pathname, userid):
 
     # The page shows no academic year or quarter. The class's year is only used
     # to stop new enrolments once that academic year has been ended.
-    year_ended = is_year_ended(school_year_from_semester(row["semester"]))
+    year_ended = is_year_ended(clean_text(row["school_year"]))
     if year_ended:
         meta += " | Academic year ended (students can no longer be added)"
 
@@ -646,14 +645,27 @@ def manage_student_modal(
 
         is_new = editing_lrn is None
 
-        if not is_valid_lrn(lrn_text):
+        # Required: LRN, last name, first name, birthdate, sex, address.
+        if not lrn_text:
+            modal_alert = ("Please enter the student's LRN.", "warning", True)
+            modal_open = True
+        elif not is_valid_lrn(lrn_text):
             modal_alert = ("LRN must be exactly 12 digits.", "warning", True)
             modal_open = True
         elif not last_value or not first_value:
             modal_alert = ("Please enter the student's last name and first name.", "warning", True)
             modal_open = True
+        elif not clean_text(birthdate):
+            modal_alert = ("Please enter the student's birthdate.", "warning", True)
+            modal_open = True
         elif birth_error:
             modal_alert = (birth_error, "warning", True)
+            modal_open = True
+        elif not sex_value:
+            modal_alert = ("Please select the student's sex.", "warning", True)
+            modal_open = True
+        elif not address_value:
+            modal_alert = ("Please enter the student's address.", "warning", True)
             modal_open = True
         else:
             try:

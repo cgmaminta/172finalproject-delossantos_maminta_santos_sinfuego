@@ -8,6 +8,18 @@ from dash.exceptions import PreventUpdate
 
 from app import app
 from apps import dbconnect as db
+from apps.academic_year import (
+    QUARTERS,
+    default_quarter,
+    ensure_quarter_cycles,
+    fmt_period,
+    get_current_school_year,
+    get_quarter_periods,
+    get_school_year_options,
+    get_year_range,
+    is_year_ended,
+    quarter_option_label,
+)
 
 PATH = '/daily_log/daily_log_management'
 PROFILE_PATH = '/daily_log/daily_log_management_profile'
@@ -38,30 +50,45 @@ layout = html.Div(
     [
         dcc.Store(id='dl_refresh', data=0),
 
-        html.H2('Daily Log', className='page-header'),
+        html.H2('Daily Log', className="fw-bold text-primary"),
 
         dbc.Row(
             [
                 dbc.Col(
                     [
-                        dbc.Label('Date', html_for='dl_date', className='login-label'),
+                        dbc.Label('Academic Year', className='login-label'),
+                        dbc.Select(id='dl_year', options=[], value=None),
+                    ],
+                    xs=6, lg=2,
+                ),
+                dbc.Col(
+                    [
+                        dbc.Label('Quarter', className='login-label'),
+                        dbc.Select(id='dl_quarter', options=[], value=None),
+                    ],
+                    xs=6, lg=2,
+                ),
+                dbc.Col(
+                    [
+                        dbc.Label('Date', html_for='dl_date', className='login-label d-block'),
                         dcc.DatePickerSingle(
                             id='dl_date',
-                            date=today_manila().isoformat(),
-                            max_date_allowed=today_manila(),
+                            date=None,
                             month_format='MMM Do, YY',
                         ),
                     ],
-                    md=4,
+                    xs=12, lg=3,
                 ),
                 dbc.Col(
                     html.Div(id='dl_summary'),
-                    md=8,
-                    className='d-flex justify-content-md-end align-items-end mt-3 mt-md-0',
+                    xs=12, lg=5,
+                    className='d-flex justify-content-lg-end align-items-end',
                 ),
             ],
-            className='mb-3 align-items-end',
+            className='mb-2 g-3 align-items-end',
         ),
+
+        html.Div(id='dl_quarter_hint', className='text-muted small mb-3'),
 
         dbc.Alert(id='dl_alert', is_open=False, dismissable=True),
 
@@ -73,6 +100,70 @@ layout = html.Div(
         ),
     ]
 )
+
+
+# =============================================================================
+# FILTERS: academic year -> quarter -> date range
+# A quarter is just a date range set in Class Profiles > Quarter Dates.
+# =============================================================================
+
+@app.callback(
+    Output('dl_year', 'options'),
+    Output('dl_year', 'value'),
+    Input('url', 'pathname'),
+    State('dl_year', 'value'),
+)
+def dl_load_years(pathname, current):
+    if pathname != PATH:
+        raise PreventUpdate
+    options = get_school_year_options()
+    valid = [o['value'] for o in options]
+    return options, current if current in valid else get_current_school_year()
+
+
+@app.callback(
+    Output('dl_quarter', 'options'),
+    Output('dl_quarter', 'value'),
+    Input('dl_year', 'value'),
+    State('url', 'pathname'),
+)
+def dl_load_quarters(year, pathname):
+    if pathname != PATH or not year:
+        raise PreventUpdate
+    ensure_quarter_cycles(year)
+    periods = get_quarter_periods(year)
+    options = [{'label': quarter_option_label(q, periods[q]), 'value': q} for q in QUARTERS]
+    return options, default_quarter(periods)
+
+
+@app.callback(
+    Output('dl_date', 'date'),
+    Output('dl_date', 'min_date_allowed'),
+    Output('dl_date', 'max_date_allowed'),
+    Output('dl_date', 'initial_visible_month'),
+    Output('dl_quarter_hint', 'children'),
+    Input('dl_year', 'value'),
+    Input('dl_quarter', 'value'),
+    State('url', 'pathname'),
+)
+def dl_set_date_range(year, quarter, pathname):
+    """The calendar only offers dates inside the chosen quarter."""
+    if pathname != PATH or not year or quarter not in QUARTERS:
+        raise PreventUpdate
+
+    start, end = get_quarter_periods(year)[quarter]
+    if start is None or end is None:
+        start, end = get_year_range(year)
+        hint = (f'Dates for {quarter} have not been set, so the whole school year is '
+                'available. Set them in Class Profiles > Quarter Dates.')
+    else:
+        hint = f'{quarter}: {fmt_period((start, end))}'
+
+    today = today_manila()
+    latest = min(end, today) if start <= today else end
+    chosen = min(max(today, start), latest)
+    return (chosen.isoformat(), start.isoformat(), latest.isoformat(),
+            chosen.isoformat(), hint)
 
 
 # =============================================================================
@@ -113,35 +204,25 @@ def dl_load_meals(log_date, pathname):
     if df is None or df.empty:
         return dbc.Alert('No meal plan for this date.', color='info', className='mb-3')
 
-    cols = []
+    chips = []
     for _, r in df.iterrows():
         color, icon = CATEGORY_STYLE.get(r['category'], ('secondary', 'bi bi-circle'))
-        cols.append(
-            dbc.Col(
-                dbc.Card(
-                    dbc.CardBody([
-                        html.Div(
-                            [
-                                html.I(className=f'{icon} me-2'),
-                                html.Span(r['category'], className='small text-uppercase fw-semibold'),
-                            ],
-                            className=f'text-{color} mb-2',
-                        ),
-                        html.Div(r['meal_name'], className='fs-5 fw-semibold mb-1'),
-                        html.Div(f"{float(r['calories']):.0f} kcal", className='text-muted small'),
-                    ]),
-                    className='h-100 border-0 shadow-sm',
-                    style={'borderTop': f'4px solid var(--bs-{color})'},
-                ),
-                xs=12, sm=6, lg=3,
-                className='mb-3',
+        chips.append(
+            html.Div(
+                [
+                    html.I(className=f'{icon} me-2 text-{color}'),
+                    html.Span(r['category'], className='small text-muted me-2'),
+                    html.Span(r['meal_name'], className='fw-semibold'),
+                    html.Span(f"{float(r['calories']):.0f} kcal", className='text-muted small ms-2'),
+                ],
+                className='bg-white border rounded-pill px-3 py-1 text-nowrap',
             )
         )
 
-    return html.Div([
-        html.H5('Meals for this date', className='mb-3'),
-        dbc.Row(cols, className='g-3'),
-    ], className='mb-3')
+    return html.Div(
+        [html.Span('Meals:', className='fw-semibold me-1'), *chips],
+        className='d-flex flex-wrap align-items-center gap-2 mb-3',
+    )
 
 
 # =============================================================================
@@ -153,9 +234,10 @@ def dl_load_meals(log_date, pathname):
     Input('dl_date', 'date'),
     Input('dl_refresh', 'data'),
     Input('url', 'pathname'),
+    Input('dl_year', 'value'),
 )
-def dl_load_summary(log_date, _refresh, pathname):
-    if pathname != PATH or not log_date:
+def dl_load_summary(log_date, _refresh, pathname, year):
+    if pathname != PATH or not log_date or not year:
         raise PreventUpdate
 
     log_day = datetime.date.fromisoformat(log_date)
@@ -166,13 +248,16 @@ def dl_load_summary(log_date, _refresh, pathname):
                COUNT(*) FILTER (WHERE dl.attendance_status = FALSE) AS absent
         FROM program_enrolment pe
             JOIN student s ON s.student_lrn = pe.student_lrn
+            JOIN student_class sc ON sc.class_id = pe.class_id
+                  AND sc.school_year = %s
+                  AND COALESCE(sc.class_delete_ind, FALSE) = FALSE
             LEFT JOIN daily_log dl
                    ON dl.enrolment_id = pe.enrolment_id
                   AND dl.log_date::date = %s
         WHERE COALESCE(pe.enrolment_status, TRUE) = TRUE
           AND COALESCE(s.student_delete_ind, FALSE) = FALSE
     """
-    df = db.getDataFromDB(sql, [log_day], ['enrolled', 'present', 'absent'])
+    df = db.getDataFromDB(sql, [year, log_day], ['enrolled', 'present', 'absent'])
 
     if df is None or df.empty:
         return ''
@@ -211,9 +296,10 @@ def dl_load_summary(log_date, _refresh, pathname):
     Input('dl_date', 'date'),
     Input('dl_refresh', 'data'),
     Input('url', 'pathname'),
+    Input('dl_year', 'value'),
 )
-def dl_load_list(log_date, _refresh, pathname):
-    if pathname != PATH or not log_date:
+def dl_load_list(log_date, _refresh, pathname, year):
+    if pathname != PATH or not log_date or not year:
         raise PreventUpdate
 
     log_day = datetime.date.fromisoformat(log_date)
@@ -222,26 +308,33 @@ def dl_load_list(log_date, _refresh, pathname):
         SELECT pe.enrolment_id,
                s.student_lrn,
                s.student_last_name,
-               pe.grade_level,
-               pe.student_section,
+               sc.grade_level AS grade,
+               sc.student_section AS section,
                dl.attendance_status AS status
         FROM program_enrolment pe
             JOIN student s ON s.student_lrn = pe.student_lrn
+            JOIN student_class sc ON sc.class_id = pe.class_id
+                  AND sc.school_year = %s
+                  AND COALESCE(sc.class_delete_ind, FALSE) = FALSE
             LEFT JOIN daily_log dl
                    ON dl.enrolment_id = pe.enrolment_id
                   AND dl.log_date::date = %s
         WHERE COALESCE(pe.enrolment_status, TRUE) = TRUE
           AND COALESCE(s.student_delete_ind, FALSE) = FALSE
-        ORDER BY pe.grade_level, pe.student_section, LOWER(s.student_last_name)
+        ORDER BY sc.grade_level, sc.student_section, LOWER(s.student_last_name)
     """
     df = db.getDataFromDB(
         sql,
-        [log_day],
+        [year, log_day],
         ['enrolment_id', 'lrn', 'last_name', 'grade', 'section', 'status'],
     )
 
     if df is None or df.empty:
-        return dbc.Alert('No enrolled students yet.', color='info', className='m-0')
+        return dbc.Alert('No enrolled students for this academic year.', color='info', className='m-0')
+
+    locked = is_year_ended(year)
+    small = {'padding': '0.1rem 0.5rem', 'fontSize': '0.8rem', 'lineHeight': '1.4'}
+    cell = {'padding': '0.25rem 0.5rem'}
 
     rows = []
     for _, r in df.iterrows():
@@ -256,54 +349,66 @@ def dl_load_list(log_date, _refresh, pathname):
         rows.append(
             html.Tr(
                 [
-                    html.Td(str(r['lrn'])),
-                    html.Td(r['last_name'], className='fw-semibold'),
-                    html.Td(f"Grade {r['grade']} - {r['section']}"),
-                    html.Td(status_cell),
+                    html.Td(str(r['lrn']), style=cell),
+                    html.Td(r['last_name'], className='fw-semibold', style=cell),
+                    html.Td(f"Grade {int(r['grade'])} - {r['section']}", style=cell),
+                    html.Td(status_cell, style=cell),
                     html.Td(
                         [
                             dbc.Button(
-                                'Record attendance',
+                                'Present',
                                 id={'type': 'dl_record', 'index': enrolment_id},
-                                color='primary',
-                                size='sm',
-                                className='me-2 mb-1',
-                                disabled=status is not None,
+                                color='success',
+                                outline=True,
+                                className='me-1',
+                                style=small,
+                                disabled=status is not None or locked,
                                 n_clicks=0,
                             ),
                             dbc.Button(
-                                'Mark absent',
+                                'Absent',
                                 id={'type': 'dl_absent', 'index': enrolment_id},
                                 color='danger',
                                 outline=True,
-                                size='sm',
-                                className='mb-1',
-                                disabled=status is not None,
+                                style=small,
+                                disabled=status is not None or locked,
                                 n_clicks=0,
                             ),
-                        ]
+                        ],
+                        className='text-nowrap',
+                        style=cell,
                     ),
                     html.Td(
                         dbc.Button(
-                            'See attendance record',
+                            'Record',
                             href=f"{PROFILE_PATH}?enrolment={enrolment_id}&month={log_day:%Y-%m}",
-                            className='btn-outline-custom btn-sm',
-                        )
+                            color='secondary',
+                            outline=True,
+                            style=small,
+                        ),
+                        className='text-end',
+                        style=cell,
                     ),
                 ]
             )
         )
 
+    sticky = {'position': 'sticky', 'top': 0, 'zIndex': 1, 'background': 'white',
+              'padding': '0.4rem 0.5rem', 'boxShadow': 'inset 0 -1px 0 #dee2e6'}
     header = html.Thead(
-        html.Tr([html.Th(h) for h in [
-            'LRN', 'Last Name', 'Grade & Section', 'Status', '', '',
+        html.Tr([html.Th(h, style=sticky) for h in [
+            'LRN', 'Last Name', 'Grade & Section', 'Status', 'Attendance', '',
         ]])
     )
-    return dbc.Table(
-        [header, html.Tbody(rows)],
-        hover=True,
-        responsive=True,
-        className='align-middle mb-0',
+    # The list scrolls inside its own box so the header and filters stay in view.
+    return html.Div(
+        dbc.Table(
+            [header, html.Tbody(rows)],
+            hover=True,
+            size='sm',
+            className='align-middle mb-0',
+        ),
+        style={'maxHeight': 'calc(100vh - 360px)', 'minHeight': '240px', 'overflow': 'auto'},
     )
 
 
@@ -339,6 +444,14 @@ def dl_record_attendance(present_clicks, absent_clicks, log_date, userid, refres
     log_day = datetime.date.fromisoformat(log_date)
     if log_day > today_manila():
         return 'Attendance cannot be recorded for a future date.', 'warning', True, no_update
+
+    year_df = db.getDataFromDB(
+        "SELECT sc.school_year FROM program_enrolment pe "
+        "JOIN student_class sc ON sc.class_id = pe.class_id WHERE pe.enrolment_id = %s",
+        [enrolment_id], ['school_year'],
+    )
+    if year_df is not None and not year_df.empty and is_year_ended(str(year_df['school_year'][0])):
+        return 'This academic year has ended; attendance can no longer be recorded.', 'warning', True, no_update
 
     exists = db.getDataFromDB(
         "SELECT log_id FROM daily_log WHERE enrolment_id = %s AND log_date::date = %s",

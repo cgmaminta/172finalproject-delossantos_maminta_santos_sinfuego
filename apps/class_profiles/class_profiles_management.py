@@ -1,4 +1,4 @@
-
+import datetime
 import json
 
 import dash_bootstrap_components as dbc
@@ -8,17 +8,21 @@ from dash.dependencies import Input, Output, State
 from dash.exceptions import PreventUpdate
 
 from app import app
+from apps import access
 from apps import dbconnect as db
 from apps.academic_year import (
     QUARTERS,
+    can_reopen_year,
     end_current_school_year,
     ensure_quarter_cycles,
+    fmt_date,
     get_current_school_year,
+    get_quarter_periods,
     get_school_year_options,
     is_year_ended,
     next_school_year,
-    quarter_from_semester,
-    school_year_from_semester,
+    reopen_last_school_year,
+    save_quarter_periods,
 )
 
 
@@ -45,34 +49,6 @@ def get_teacher_options():
         {"label": row["teacher_name"], "value": int(row["employee_id"])}
         for _, row in df.iterrows()
     ]
-
-
-def get_or_create_cycle(school_year, quarter):
-    semester_label = f"{school_year.strip()} - {quarter}"
-
-    sql_find = """
-        SELECT cycle_id
-        FROM program_cycle
-        WHERE semester = %s
-        ORDER BY cycle_id
-        LIMIT 1
-    """
-    df = db.getDataFromDB(sql_find, [semester_label], ["cycle_id"])
-
-    if df is not None and not df.empty:
-        return int(df.iloc[0]["cycle_id"])
-
-    db.modifyDB(
-        "INSERT INTO program_cycle (semester) VALUES (%s)",
-        [semester_label],
-    )
-
-    df = db.getDataFromDB(sql_find, [semester_label], ["cycle_id"])
-
-    if df is None or df.empty:
-        return None
-
-    return int(df.iloc[0]["cycle_id"])
 
 
 def get_triggered_component():
@@ -142,41 +118,51 @@ layout = html.Div(
                         ),
                     ],
                     md=3,
-                    xs=6,
+                    xs=12,
                 ),
                 dbc.Col(
                     [
-                        dbc.Label("Quarter", className="fw-bold"),
-                        dcc.Dropdown(
-                            id="class_quarter_filter",
-                            options=[
-                                {"label": "All Quarters", "value": "all"}
-                            ] + [
-                                {"label": q, "value": q}
-                                for q in QUARTERS
-                            ],
-                            value="all",
-                            clearable=False,
-                            searchable=False,
+                        dbc.Button(
+                            "Change Quarter Dates",
+                            id="qd_open_btn",
+                            color="secondary",
+                            outline=True,
+                            n_clicks=0,
+                            className="me-2",
+                        ),
+                        dbc.Button(
+                            "End Academic Year",
+                            id="end_year_btn",
+                            color="warning",
+                            outline=True,
+                            n_clicks=0,
+                            className="me-2",
+                        ),
+                        dbc.Button(
+                            "Reopen Academic Year",
+                            id="reopen_year_btn",
+                            color="secondary",
+                            outline=True,
+                            n_clicks=0,
+                            disabled=True,
                         ),
                     ],
-                    md=3,
-                    xs=6,
+                    width="auto",
+                    className="align-self-end",
                 ),
                 dbc.Col(
                     html.Div(
                         id="class_year_status",
                         className="text-muted small",
                     ),
-                    md=6,
                     className="align-self-end pb-2",
                 ),
             ],
-            className="mb-3",
+            className="mb-3 g-3",
         ),
 
         # Class list container.
-        # Buttons are now placed in the card header.
+        # "Add a Class" sits in the card header; year buttons are beside the filter.
         dbc.Card(
             [
                 dbc.CardHeader(
@@ -192,14 +178,6 @@ layout = html.Div(
                             ),
                             dbc.Col(
                                 [
-                                    dbc.Button(
-                                        "End Academic Year",
-                                        id="end_year_btn",
-                                        color="warning",
-                                        outline=True,
-                                        n_clicks=0,
-                                        className="me-2",
-                                    ),
                                     dbc.Button(
                                         "Add a Class",
                                         id="add_class_btn",
@@ -291,24 +269,7 @@ layout = html.Div(
                                             disabled=True,
                                         ),
                                     ],
-                                    md=6,
-                                ),
-                                dbc.Col(
-                                    [
-                                        dbc.Label(
-                                            "Quarter",
-                                            className="fw-bold",
-                                        ),
-                                        dbc.Select(
-                                            id="class_quarter",
-                                            options=[
-                                                {"label": q, "value": q}
-                                                for q in QUARTERS
-                                            ],
-                                            placeholder="Select Quarter",
-                                        ),
-                                    ],
-                                    md=6,
+                                    md=12,
                                 ),
                             ],
                             className="mb-3",
@@ -355,8 +316,122 @@ layout = html.Div(
         ),
 
         dcc.ConfirmDialog(
-            id="confirm_end_year",
-            message="",
+            id="reopen_year_confirm",
+            message=(
+                "Reopen the most recently ended academic year?\n\n"
+                "The following academic year will be removed, along with its "
+                "classes. This is only allowed while that year has no enrolled "
+                "students."
+            ),
+        ),
+
+        dcc.Store(id="end_year_expected", data=None),
+        dbc.Modal(
+            [
+                dbc.ModalHeader(dbc.ModalTitle("End academic year")),
+                dbc.ModalBody(
+                    [
+                        html.Div(id="end_year_body"),
+                        dbc.Label(
+                            id="end_year_prompt",
+                            html_for="end_year_confirm_text",
+                            className="fw-bold mt-3",
+                        ),
+                        dbc.Input(
+                            id="end_year_confirm_text",
+                            type="text",
+                            autoComplete="off",
+                        ),
+                    ]
+                ),
+                dbc.ModalFooter(
+                    [
+                        dbc.Button(
+                            "Cancel",
+                            id="end_year_cancel_btn",
+                            color="secondary",
+                            outline=True,
+                            n_clicks=0,
+                        ),
+                        dbc.Button(
+                            "End Academic Year",
+                            id="end_year_confirm_btn",
+                            color="danger",
+                            disabled=True,
+                            n_clicks=0,
+                        ),
+                    ]
+                ),
+            ],
+            id="end_year_modal",
+            is_open=False,
+            centered=True,
+        ),
+
+        # Quarter start / end dates for the selected academic year
+        dbc.Modal(
+            [
+                dbc.ModalHeader(dbc.ModalTitle(id="qd_title")),
+                dbc.ModalBody(
+                    [
+                        dbc.Alert(
+                            id="qd_alert",
+                            is_open=False,
+                            dismissable=True,
+                        ),
+                        html.P(
+                            "Set when each quarter starts and ends for this "
+                            "academic year. Health assessments, the Health "
+                            "Records page and Reports use these dates. "
+                            "Quarters must not overlap.",
+                            className="text-muted small",
+                        ),
+                        dbc.Row(
+                            [
+                                dbc.Col(md=4),
+                                dbc.Col(dbc.Label("Start", className="fw-bold"), md=4),
+                                dbc.Col(dbc.Label("End", className="fw-bold"), md=4),
+                            ],
+                            className="mb-1",
+                        ),
+                        *[
+                            dbc.Row(
+                                [
+                                    dbc.Col(
+                                        html.Div(q, className="fw-semibold"),
+                                        md=4,
+                                        className="align-self-center",
+                                    ),
+                                    dbc.Col(dbc.Input(id=f"qd_start_{i}", type="date"), md=4),
+                                    dbc.Col(dbc.Input(id=f"qd_end_{i}", type="date"), md=4),
+                                ],
+                                className="mb-2",
+                            )
+                            for i, q in enumerate(QUARTERS, 1)
+                        ],
+                    ]
+                ),
+                dbc.ModalFooter(
+                    [
+                        dbc.Button(
+                            "Close",
+                            id="qd_cancel_btn",
+                            color="secondary",
+                            outline=True,
+                            n_clicks=0,
+                        ),
+                        dbc.Button(
+                            "Save Dates",
+                            id="qd_save_btn",
+                            color="success",
+                            n_clicks=0,
+                        ),
+                    ]
+                ),
+            ],
+            id="qd_modal",
+            is_open=False,
+            centered=True,
         ),
     ]
 )
@@ -396,21 +471,30 @@ def populate_year_filter(pathname, _year_refresh, current_value):
 
 
 # =============================================================================
-# CALLBACK: YEAR STATUS, ADD BUTTON, END-YEAR CONFIRMATION TEXT
+# CALLBACK: YEAR STATUS AND WHICH BUTTONS ARE AVAILABLE
 # =============================================================================
+
+def is_principal(userid):
+    user = access.get_user(userid)
+    return user is not None and user["designation"] == "principal"
+
 
 @app.callback(
     [
         Output("class_year_status", "children"),
         Output("add_class_btn", "disabled"),
-        Output("confirm_end_year", "message"),
+        Output("end_year_btn", "disabled"),
+        Output("end_year_btn", "title"),
+        Output("reopen_year_btn", "disabled"),
+        Output("reopen_year_btn", "title"),
     ],
     [
         Input("class_year_filter", "value"),
         Input("class_year_refresh", "data"),
+        Input("currentuserid", "data"),
     ],
 )
-def update_year_controls(selected_year, _year_refresh):
+def update_year_controls(selected_year, _year_refresh, userid):
     current = get_current_school_year()
     selected = selected_year or current
     ended = is_year_ended(selected)
@@ -421,23 +505,107 @@ def update_year_controls(selected_year, _year_refresh):
         else ""
     )
 
-    message = (
-        f"End academic year {current}?\n\n"
-        f"{next_school_year(current)} will become the current academic year. "
-        f"Classes and student records from {current} stay viewable but can no "
-        f"longer be changed. This cannot be undone."
+    principal = is_principal(userid)
+
+    # Only the principal can end a year, and only the current year can be ended.
+    if not principal:
+        end_disabled, hint = True, "Only the principal can end an academic year."
+    elif selected != current:
+        end_disabled, hint = True, f"Select {current} (the current year) to end it."
+    else:
+        end_disabled, hint = False, f"End academic year {current}"
+
+    # Only the principal can reopen, and only the most recently ended year.
+    if not principal:
+        reopen_disabled, reopen_hint = True, "Only the principal can reopen an academic year."
+    elif not can_reopen_year(selected):
+        reopen_disabled = True
+        reopen_hint = "Select the most recently ended academic year to reopen it."
+    else:
+        reopen_disabled, reopen_hint = False, f"Reopen academic year {selected}"
+
+    return status, ended, end_disabled, hint, reopen_disabled, reopen_hint
+
+
+# =============================================================================
+# CALLBACK: END ACADEMIC YEAR (principal only, typed confirmation)
+# =============================================================================
+
+def end_year_summary(year):
+    """What the principal is about to do, plus warnings about unfinished business."""
+    counts = db.getDataFromDB(
+        """
+        SELECT COUNT(DISTINCT sc.class_id) AS classes,
+               COUNT(pe.enrolment_id)       AS students
+        FROM student_class sc
+        LEFT JOIN program_enrolment pe
+               ON pe.class_id = sc.class_id
+              AND COALESCE(pe.enrolment_status, TRUE) = TRUE
+        WHERE sc.school_year = %s
+          AND COALESCE(sc.class_delete_ind, FALSE) = FALSE
+        """,
+        [year],
+        ["classes", "students"],
     )
+    has = counts is not None and not counts.empty
+    classes = int(counts.iloc[0]["classes"]) if has else 0
+    students = int(counts.iloc[0]["students"]) if has else 0
 
-    return status, ended, message
+    items = [
+        html.Li(
+            f"{year} becomes read-only: classes, enrolments, attendance, health "
+            "records and quarter dates can no longer be added, edited or deleted. "
+            "They stay viewable and in reports."
+        ),
+        html.Li(
+            f"{next_school_year(year)} becomes the current year. Its {classes} "
+            f"class{'es' if classes != 1 else ''} (grade, section, teacher) are "
+            "copied from this year with no students; you will enrol students again."
+        ),
+        html.Li(
+            "A principal can undo this with Reopen Academic Year, as long as "
+            f"{next_school_year(year)} has no enrolled students."
+        ),
+    ]
 
+    warnings = []
+    periods = get_quarter_periods(year)
+    unset = [q for q in QUARTERS if None in periods[q]]
+    if unset:
+        warnings.append(f"Quarter dates are not set for: {', '.join(unset)}.")
+    last_end = periods[QUARTERS[-1]][1]
+    if last_end and datetime.date.today() < last_end:
+        warnings.append(
+            f"{QUARTERS[-1]} ends on {fmt_date(last_end)}. Ending the year now closes it early."
+        )
+    if students:
+        warnings.append(
+            f"{students} active enrolment{'s' if students != 1 else ''} in {classes} "
+            f"class{'es' if classes != 1 else ''} will be left as they are."
+        )
 
-# =============================================================================
-# CALLBACK: END ACADEMIC YEAR
-# =============================================================================
+    body = [html.P(f"You are about to end academic year {year}:"), html.Ul(items)]
+    if warnings:
+        body.append(
+            dbc.Alert(
+                [
+                    html.Strong("Check before continuing"),
+                    html.Ul([html.Li(w) for w in warnings], className="mb-0"),
+                ],
+                color="warning",
+                className="mb-0",
+            )
+        )
+    return body
+
 
 @app.callback(
     [
-        Output("confirm_end_year", "displayed"),
+        Output("end_year_modal", "is_open"),
+        Output("end_year_body", "children"),
+        Output("end_year_prompt", "children"),
+        Output("end_year_confirm_text", "value"),
+        Output("end_year_expected", "data"),
         Output("class_year_refresh", "data"),
         Output("class_page_alert", "children"),
         Output("class_page_alert", "color"),
@@ -445,44 +613,135 @@ def update_year_controls(selected_year, _year_refresh):
     ],
     [
         Input("end_year_btn", "n_clicks"),
-        Input("confirm_end_year", "submit_n_clicks"),
+        Input("end_year_cancel_btn", "n_clicks"),
+        Input("end_year_confirm_btn", "n_clicks"),
     ],
     [
         State("class_year_refresh", "data"),
+        State("currentuserid", "data"),
+        State("end_year_confirm_text", "value"),
+        State("end_year_expected", "data"),
     ],
     prevent_initial_call=True,
 )
-def end_academic_year(end_clicks, confirm_clicks, refresh_value):
+def end_academic_year(
+    end_clicks, cancel_clicks, confirm_clicks, refresh_value, userid, typed, expected
+):
     trigger_id = get_triggered_component()
     triggered = callback_context.triggered
 
-    if (
-        trigger_id is None
-        or not triggered
-        or not triggered[0].get("value")
-    ):
+    if trigger_id is None or not triggered or not triggered[0].get("value"):
         raise PreventUpdate
 
-    if trigger_id == "end_year_btn":
-        return True, no_update, no_update, no_update, no_update
+    skip = [no_update] * 4  # body, prompt, text, expected
 
-    if trigger_id == "confirm_end_year":
+    if trigger_id == "end_year_cancel_btn":
+        return False, *skip, no_update, no_update, no_update, no_update
+
+    # Checked again on the server: a disabled button alone is not a safeguard.
+    if not is_principal(userid):
+        return (
+            False, *skip, no_update,
+            "Only the principal can end an academic year.", "danger", True,
+        )
+
+    current = get_current_school_year()
+
+    if trigger_id == "end_year_btn":
+        return (
+            True,
+            end_year_summary(current),
+            f"Type {current} to confirm",
+            "",
+            current,
+            no_update, no_update, no_update, no_update,
+        )
+
+    if trigger_id == "end_year_confirm_btn":
+        if (typed or "").strip() != current or expected != current:
+            raise PreventUpdate
         try:
             ended, new_year = end_current_school_year()
         except Exception as exc:
             return (
-                False,
-                no_update,
-                f"Unable to end the academic year: {exc}",
-                "danger",
-                True,
+                False, *skip, no_update,
+                f"Unable to end the academic year: {exc}", "danger", True,
             )
+        return (
+            False, *skip,
+            (refresh_value or 0) + 1,
+            f"Academic year {ended} has ended. {new_year} is now the current "
+            "academic year, with last year's classes copied over (no students yet).",
+            "success",
+            True,
+        )
 
+    raise PreventUpdate
+
+
+@app.callback(
+    Output("end_year_confirm_btn", "disabled"),
+    Input("end_year_confirm_text", "value"),
+    State("end_year_expected", "data"),
+)
+def enable_end_year_confirm(typed, expected):
+    return not expected or (typed or "").strip() != expected
+
+
+# =============================================================================
+# CALLBACK: REOPEN ACADEMIC YEAR (principal only; undoes "End Academic Year")
+# =============================================================================
+
+@app.callback(
+    [
+        Output("reopen_year_confirm", "displayed"),
+        Output("class_year_refresh", "data", allow_duplicate=True),
+        Output("class_page_alert", "children", allow_duplicate=True),
+        Output("class_page_alert", "color", allow_duplicate=True),
+        Output("class_page_alert", "is_open", allow_duplicate=True),
+    ],
+    [
+        Input("reopen_year_btn", "n_clicks"),
+        Input("reopen_year_confirm", "submit_n_clicks"),
+    ],
+    [
+        State("class_year_refresh", "data"),
+        State("currentuserid", "data"),
+    ],
+    prevent_initial_call=True,
+)
+def reopen_academic_year(open_clicks, confirm_clicks, refresh_value, userid):
+    trigger_id = get_triggered_component()
+    triggered = callback_context.triggered
+
+    if trigger_id is None or not triggered or not triggered[0].get("value"):
+        raise PreventUpdate
+
+    # Checked again on the server: a disabled button alone is not a safeguard.
+    if not is_principal(userid):
+        return (
+            False, no_update,
+            "Only the principal can reopen an academic year.", "danger", True,
+        )
+
+    if trigger_id == "reopen_year_btn":
+        return True, no_update, no_update, no_update, no_update
+
+    if trigger_id == "reopen_year_confirm":
+        try:
+            reopened, removed = reopen_last_school_year()
+        except ValueError as exc:
+            return False, no_update, str(exc), "warning", True
+        except Exception as exc:
+            return (
+                False, no_update,
+                f"Unable to reopen the academic year: {exc}", "danger", True,
+            )
         return (
             False,
             (refresh_value or 0) + 1,
-            f"Academic year {ended} has ended. "
-            f"{new_year} is now the current academic year.",
+            f"Academic year {reopened} has been reopened and is the current year "
+            f"again. {removed} and its classes were removed.",
             "success",
             True,
         )
@@ -492,6 +751,7 @@ def end_academic_year(end_clicks, confirm_clicks, refresh_value):
 
 # =============================================================================
 # CALLBACK: CREATE / EDIT CLASSES AND DISPLAY THE CLASS LIST
+# Classes belong to an academic year. They have no quarter.
 # =============================================================================
 
 @app.callback(
@@ -505,7 +765,6 @@ def end_academic_year(end_clicks, confirm_clicks, refresh_value):
         Output("class_grade_level", "value"),
         Output("class_section", "value"),
         Output("class_school_year", "value"),
-        Output("class_quarter", "value"),
         Output("class_teacher_dropdown", "value"),
         Output("class_modal_title", "children"),
         Output("editing_class_id", "data"),
@@ -516,18 +775,13 @@ def end_academic_year(end_clicks, confirm_clicks, refresh_value):
         Input("class_modal_cancel_btn", "n_clicks"),
         Input("class_modal_save_btn", "n_clicks"),
         Input("class_year_filter", "value"),
-        Input("class_quarter_filter", "value"),
         Input("class_profile_refresh_store", "data"),
-        Input(
-            {"type": "edit_class", "index": ALL},
-            "n_clicks",
-        ),
+        Input({"type": "edit_class", "index": ALL}, "n_clicks"),
     ],
     [
         State("class_modal", "is_open"),
         State("class_grade_level", "value"),
         State("class_section", "value"),
-        State("class_quarter", "value"),
         State("class_teacher_dropdown", "value"),
         State("editing_class_id", "data"),
     ],
@@ -538,13 +792,11 @@ def manage_class_profiles(
     cancel_clicks,
     save_clicks,
     year_filter,
-    quarter_filter,
     refresh_value,
     edit_clicks,
     is_open,
     grade,
     section,
-    quarter,
     teacher_id,
     editing_class_id,
 ):
@@ -569,33 +821,22 @@ def manage_class_profiles(
     grade_output = grade
     section_output = section
     school_year_output = current_year
-    quarter_output = quarter
     teacher_output = teacher_id
 
     modal_title = "Create a Class"
     editing_id_output = editing_class_id
 
-    # -------------------------------------------------------------------------
     # ADD CLASS
-    # -------------------------------------------------------------------------
-
     if trigger_id == "add_class_btn":
         modal_open = True
         teacher_options = get_teacher_options()
-
         grade_output = None
         section_output = None
-        school_year_output = current_year
-        quarter_output = None
         teacher_output = None
-
         modal_title = "Create a Class"
         editing_id_output = None
 
-    # -------------------------------------------------------------------------
     # EDIT CLASS
-    # -------------------------------------------------------------------------
-
     elif (
         isinstance(trigger_id, dict)
         and trigger_id.get("type") == "edit_class"
@@ -605,24 +846,13 @@ def manage_class_profiles(
 
         df_edit = db.getDataFromDB(
             """
-            SELECT
-                sc.grade_level,
-                sc.student_section,
-                pc.semester,
-                sc.employee_id
-            FROM student_class sc
-            LEFT JOIN program_cycle pc
-                ON sc.cycle_id = pc.cycle_id
-            WHERE sc.class_id = %s
-              AND COALESCE(sc.class_delete_ind, FALSE) = FALSE
+            SELECT grade_level, student_section, school_year, employee_id
+            FROM student_class
+            WHERE class_id = %s
+              AND COALESCE(class_delete_ind, FALSE) = FALSE
             """,
             [class_id_to_edit],
-            [
-                "grade_level",
-                "student_section",
-                "semester",
-                "employee_id",
-            ],
+            ["grade_level", "student_section", "school_year", "employee_id"],
         )
 
         if df_edit is None or df_edit.empty:
@@ -632,9 +862,7 @@ def manage_class_profiles(
             modal_open = False
             editing_id_output = None
 
-        elif is_year_ended(
-            school_year_from_semester(df_edit.iloc[0]["semester"])
-        ):
+        elif is_year_ended(str(df_edit.iloc[0]["school_year"])):
             alert_text = (
                 "This class belongs to an ended academic year "
                 "and can no longer be edited."
@@ -646,48 +874,32 @@ def manage_class_profiles(
 
         else:
             edit_row = df_edit.iloc[0]
-            semester = str(edit_row["semester"] or "")
-
-            school_year_output = (
-                school_year_from_semester(semester) or current_year
-            )
-            quarter_output = quarter_from_semester(semester)
-
+            school_year_output = str(edit_row["school_year"])
             grade_output = int(edit_row["grade_level"])
             section_output = edit_row["student_section"]
-
             teacher_output = (
                 int(edit_row["employee_id"])
                 if pd.notna(edit_row["employee_id"])
                 else None
             )
-
             editing_id_output = class_id_to_edit
             modal_title = "Edit Class"
             modal_open = True
             teacher_options = get_teacher_options()
 
-    # -------------------------------------------------------------------------
     # CANCEL
-    # -------------------------------------------------------------------------
-
     elif trigger_id == "class_modal_cancel_btn":
         modal_open = False
         editing_id_output = None
 
-    # -------------------------------------------------------------------------
     # SAVE CLASS
-    # -------------------------------------------------------------------------
-
     elif trigger_id == "class_modal_save_btn":
 
         if not all(
             value is not None and str(value).strip()
-            for value in [grade, section, quarter]
+            for value in [grade, section]
         ):
-            alert_text = (
-                "Please complete Grade Level, Section, and Quarter."
-            )
+            alert_text = "Please complete Grade Level and Section."
             alert_color = "warning"
             alert_open = True
             modal_open = True
@@ -697,39 +909,25 @@ def manage_class_profiles(
                 grade_value = int(grade)
 
                 if grade_value < 1 or grade_value > 6:
-                    raise ValueError(
-                        "Grade Level must be between 1 and 6."
-                    )
+                    raise ValueError("Grade Level must be between 1 and 6.")
 
                 section_value = section.strip()
 
-                # Classes are always saved into the current academic year.
-                ensure_quarter_cycles(current_year)
-
-                cycle_id = get_or_create_cycle(
-                    current_year,
-                    quarter,
-                )
-
-                if cycle_id is None:
-                    raise ValueError(
-                        "Could not find or create the selected academic period."
-                    )
-
-                # Section names must be unique across all grade levels,
-                # academic years, and quarters.
+                # A section name can only be used once per academic year.
+                # (It is reused every year, so it is NOT unique across years.)
                 df_existing = db.getDataFromDB(
                     """
                     SELECT class_id
                     FROM student_class
-                    WHERE LOWER(BTRIM(student_section)) =
-                          LOWER(BTRIM(%s))
+                    WHERE LOWER(BTRIM(student_section)) = LOWER(BTRIM(%s))
+                      AND school_year = %s
                       AND COALESCE(class_delete_ind, FALSE) = FALSE
                       AND (%s IS NULL OR class_id <> %s)
                     LIMIT 1
                     """,
                     [
                         section_value,
+                        current_year,
                         editing_class_id,
                         editing_class_id,
                     ],
@@ -738,9 +936,8 @@ def manage_class_profiles(
 
                 if df_existing is not None and not df_existing.empty:
                     alert_text = (
-                        "This section name is already in use. "
-                        "Section names must be unique across all grade "
-                        "levels, academic years and quarters."
+                        "This section name is already used in this academic "
+                        "year. Section names must be unique within a year."
                     )
                     alert_color = "warning"
                     alert_open = True
@@ -752,40 +949,27 @@ def manage_class_profiles(
                         UPDATE student_class
                         SET grade_level = %s,
                             student_section = %s,
-                            cycle_id = %s,
                             employee_id = %s
                         WHERE class_id = %s
                           AND COALESCE(class_delete_ind, FALSE) = FALSE
                         """,
-                        [
-                            grade_value,
-                            section_value,
-                            cycle_id,
-                            teacher_id,
-                            editing_class_id,
-                        ],
+                        [grade_value, section_value, teacher_id, editing_class_id],
                     )
-
                     alert_text = "Class updated successfully."
                     alert_open = True
                     modal_open = False
                     editing_id_output = None
 
                 else:
+                    # New classes always go into the current academic year.
                     db.modifyDB(
                         """
                         INSERT INTO student_class
-                            (grade_level, student_section, cycle_id, employee_id)
+                            (grade_level, student_section, school_year, employee_id)
                         VALUES (%s, %s, %s, %s)
                         """,
-                        [
-                            grade_value,
-                            section_value,
-                            cycle_id,
-                            teacher_id,
-                        ],
+                        [grade_value, section_value, current_year, teacher_id],
                     )
-
                     alert_text = "Class created successfully."
                     alert_open = True
                     modal_open = False
@@ -796,99 +980,39 @@ def manage_class_profiles(
                 alert_open = True
                 modal_open = True
 
-    # -------------------------------------------------------------------------
-    # DISPLAY CLASS LIST
-    # -------------------------------------------------------------------------
-
-    sql_classes = """
+    # DISPLAY CLASS LIST (selected academic year)
+    df_classes = db.getDataFromDB(
+        """
         SELECT
             sc.class_id,
             sc.grade_level,
             sc.student_section,
-            pc.semester,
             t.teacher_name,
             COUNT(pe.enrolment_id) AS student_count
         FROM student_class sc
-        JOIN program_cycle pc
-            ON sc.cycle_id = pc.cycle_id
         LEFT JOIN teacher t
             ON sc.employee_id = t.employee_id
         LEFT JOIN program_enrolment pe
             ON sc.class_id = pe.class_id
            AND COALESCE(pe.enrolment_status, TRUE) = TRUE
         WHERE COALESCE(sc.class_delete_ind, FALSE) = FALSE
-          AND pc.semester LIKE %s
-          {quarter_clause}
-        GROUP BY
-            sc.class_id,
-            sc.grade_level,
-            sc.student_section,
-            pc.semester,
-            t.teacher_name
-    """
-
-    params = [f"{selected_year} - %"]
-
-    if quarter_filter and quarter_filter != "all":
-        quarter_clause = "AND pc.semester = %s"
-        params.append(f"{selected_year} - {quarter_filter}")
-    else:
-        quarter_clause = ""
-
-    df_classes = db.getDataFromDB(
-        sql_classes.format(
-            quarter_clause=quarter_clause
-        ),
-        params,
-        [
-            "class_id",
-            "grade_level",
-            "student_section",
-            "semester",
-            "teacher_name",
-            "student_count",
-        ],
+          AND sc.school_year = %s
+        GROUP BY sc.class_id, sc.grade_level, sc.student_section, t.teacher_name
+        ORDER BY sc.grade_level, LOWER(sc.student_section)
+        """,
+        [selected_year],
+        ["class_id", "grade_level", "student_section", "teacher_name", "student_count"],
     )
 
     if df_classes is None or df_classes.empty:
         empty_message = (
-            "No classes match the selected academic year and quarter."
+            "No classes were recorded for this academic year."
             if not year_is_open
-            else (
-                "No classes yet for this selection. "
-                "Click 'Add a Class' to get started."
-            )
+            else "No classes yet for this academic year. Click 'Add a Class' to get started."
         )
-
-        class_content = dbc.Alert(
-            empty_message,
-            color="info",
-            className="m-0",
-        )
+        class_content = dbc.Alert(empty_message, color="info", className="m-0")
 
     else:
-        # Preserve the existing sorting: quarter, grade level, then section.
-        df_classes["quarter_name"] = df_classes["semester"].map(
-            quarter_from_semester
-        )
-
-        df_classes["quarter_order"] = df_classes["quarter_name"].map(
-            lambda q: (
-                QUARTERS.index(q)
-                if q in QUARTERS
-                else len(QUARTERS)
-            )
-        )
-
-        df_classes = df_classes.sort_values(
-            [
-                "quarter_order",
-                "grade_level",
-                "student_section",
-            ]
-        )
-
-        # Quarter is intentionally omitted from the visible table.
         header = html.Thead(
             html.Tr(
                 [
@@ -902,7 +1026,6 @@ def manage_class_profiles(
         )
 
         body_rows = []
-
         for _, row in df_classes.iterrows():
             class_id = int(row["class_id"])
 
@@ -922,10 +1045,7 @@ def manage_class_profiles(
                     [
                         dbc.Button(
                             "Edit",
-                            id={
-                                "type": "edit_class",
-                                "index": class_id,
-                            },
+                            id={"type": "edit_class", "index": class_id},
                             color="info",
                             outline=True,
                             size="sm",
@@ -934,10 +1054,7 @@ def manage_class_profiles(
                         ),
                         dbc.Button(
                             "Delete",
-                            id={
-                                "type": "delete_class",
-                                "index": class_id,
-                            },
+                            id={"type": "delete_class", "index": class_id},
                             color="danger",
                             outline=True,
                             size="sm",
@@ -949,33 +1066,17 @@ def manage_class_profiles(
             body_rows.append(
                 html.Tr(
                     [
-                        html.Td(
-                            f"Grade {int(row['grade_level'])}"
-                        ),
-                        html.Td(
-                            row["student_section"],
-                            className="fw-semibold",
-                        ),
-                        html.Td(
-                            row["teacher_name"] or "No teacher assigned"
-                        ),
-                        html.Td(
-                            int(row["student_count"] or 0),
-                            className="text-center",
-                        ),
-                        html.Td(
-                            actions,
-                            className="text-end text-nowrap",
-                        ),
+                        html.Td(f"Grade {int(row['grade_level'])}"),
+                        html.Td(row["student_section"], className="fw-semibold"),
+                        html.Td(row["teacher_name"] or "No teacher assigned"),
+                        html.Td(int(row["student_count"] or 0), className="text-center"),
+                        html.Td(actions, className="text-end text-nowrap"),
                     ]
                 )
             )
 
         class_content = dbc.Table(
-            [
-                header,
-                html.Tbody(body_rows),
-            ],
+            [header, html.Tbody(body_rows)],
             hover=True,
             striped=True,
             responsive=True,
@@ -992,11 +1093,102 @@ def manage_class_profiles(
         grade_output,
         section_output,
         school_year_output,
-        quarter_output,
         teacher_output,
         modal_title,
         editing_id_output,
     )
+
+
+# =============================================================================
+# CALLBACK: QUARTER DATES (manual start / end date for each quarter)
+# =============================================================================
+
+QD_START = [f"qd_start_{i}" for i in range(1, len(QUARTERS) + 1)]
+QD_END = [f"qd_end_{i}" for i in range(1, len(QUARTERS) + 1)]
+
+
+def _iso_or_none(day):
+    return day.isoformat() if day else None
+
+
+def _parse_date(value):
+    if not value:
+        return None
+    return datetime.date.fromisoformat(str(value)[:10])
+
+
+@app.callback(
+    [
+        Output("qd_modal", "is_open"),
+        Output("qd_title", "children"),
+        *[Output(i, "value") for i in QD_START],
+        *[Output(i, "value") for i in QD_END],
+        Output("qd_alert", "children"),
+        Output("qd_alert", "color"),
+        Output("qd_alert", "is_open"),
+        # The modal closes on a successful save, so the confirmation goes to the page alert.
+        Output("class_page_alert", "children", allow_duplicate=True),
+        Output("class_page_alert", "color", allow_duplicate=True),
+        Output("class_page_alert", "is_open", allow_duplicate=True),
+    ],
+    [
+        Input("qd_open_btn", "n_clicks"),
+        Input("qd_cancel_btn", "n_clicks"),
+        Input("qd_save_btn", "n_clicks"),
+    ],
+    [
+        State("class_year_filter", "value"),
+        *[State(i, "value") for i in QD_START],
+        *[State(i, "value") for i in QD_END],
+    ],
+    prevent_initial_call=True,
+)
+def manage_quarter_dates(open_clicks, cancel_clicks, save_clicks, year, *date_values):
+    trigger_id = get_triggered_component()
+    triggered = callback_context.triggered
+    if not triggered or not triggered[0].get("value"):
+        raise PreventUpdate
+
+    year = year or get_current_school_year()
+    title = f"Quarter Dates: {year}"
+    keep = [no_update] * (2 * len(QUARTERS))
+    page = (no_update, no_update, no_update)
+
+    if trigger_id == "qd_cancel_btn":
+        return (False, no_update, *keep, "", "success", False, *page)
+
+    if trigger_id == "qd_open_btn":
+        ensure_quarter_cycles(year)
+        periods = get_quarter_periods(year)
+        starts = [_iso_or_none(periods[q][0]) for q in QUARTERS]
+        ends = [_iso_or_none(periods[q][1]) for q in QUARTERS]
+        if is_year_ended(year):
+            return (True, title, *starts, *ends,
+                    "This academic year has ended. Its quarter dates are view-only.",
+                    "info", True, *page)
+        return (True, title, *starts, *ends, "", "success", False, *page)
+
+    if trigger_id == "qd_save_btn":
+        if is_year_ended(year):
+            return (True, no_update, *keep,
+                    "This academic year has ended. Its quarter dates can no longer be changed.",
+                    "warning", True, *page)
+        n = len(QUARTERS)
+        try:
+            starts = [_parse_date(v) for v in date_values[:n]]
+            ends = [_parse_date(v) for v in date_values[n:]]
+        except ValueError:
+            return (True, no_update, *keep, "One of the dates is not valid.", "warning", True, *page)
+
+        periods = {q: (starts[i], ends[i]) for i, q in enumerate(QUARTERS)}
+        error = save_quarter_periods(year, periods)
+        if error:
+            return (True, no_update, *keep, error, "warning", True, *page)
+        # Success: close the modal and confirm on the page.
+        return (False, no_update, *keep, "", "success", False,
+                f"Quarter dates for {year} saved.", "success", True)
+
+    raise PreventUpdate
 
 
 # =============================================================================
