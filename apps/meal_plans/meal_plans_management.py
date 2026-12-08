@@ -581,6 +581,8 @@ layout = html.Div(
                     className="fw-bold mb-3",
                     style={"color": "#0A3323", "fontSize": "1.15rem"},
                 ),
+                dbc.Alert(id="mp_page_alert", is_open=False, dismissable=True,
+                          color="info", className="mb-3"),
                 html.Div(
                     id="mp_week_content",
                     style={
@@ -1109,3 +1111,26 @@ def delete_meal(clicks, refresh):
         return (refresh or 0) + 1
     except Exception:
         raise PreventUpdate
+
+
+@app.callback(
+    Output("mp_page_alert", "children"),
+    Output("mp_page_alert", "is_open"),
+    Input({"type": "mp_add_meal_day", "date": ALL}, "n_clicks"),
+    prevent_initial_call=True,
+)
+def warn_when_day_full(add_clicks):
+    triggered = callback_context.triggered_id
+    if not isinstance(triggered, dict) or not callback_context.triggered[0].get("value"):
+        raise PreventUpdate
+
+    service_date = triggered["date"]
+    assigned = _get_assigned_categories(service_date)
+
+    if len(assigned) >= len(CATEGORIES):
+        day = date.fromisoformat(service_date).strftime("%A, %B %d, %Y")
+        return (f"All four categories are already assigned for {day}. "
+                "Use Change meal on a card to replace a dish."), True
+
+    # The day still has an open category, so the modal opens and this alert closes
+    return no_update, False
