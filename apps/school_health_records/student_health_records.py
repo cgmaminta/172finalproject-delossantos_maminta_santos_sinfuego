@@ -43,6 +43,16 @@ GIRLS_REFERENCE = pd.read_excel(
 PATH_PREFIX = "/school_health_records/student_health_records/"
 BACK_PATH = "/school_health_records/health_records_management"
 
+# ---------------------------------------------------------------------------
+# Input limits. Height and weight are numeric(5,2) and BMI is numeric(4,2) in
+# health_record, so every value is kept well inside those limits.
+# ---------------------------------------------------------------------------
+HEIGHT_MIN_CM, HEIGHT_MAX_CM = 50, 250
+WEIGHT_MIN_KG, WEIGHT_MAX_KG = 5, 200
+BMI_MIN, BMI_MAX = 8, 60
+NOTE_MAX = 70                      # dietary_restrictions and allergy are varchar(70)
+NOTE_EXTRA_CHARS = set(" .,'-/()")
+
 
 def parse_route(pathname):
     """Route: /school_health_records/student_health_records/<quarter_no>/<class_id>
@@ -218,6 +228,126 @@ def classify_percentile(z_score):
         category, priority = "Overweight", "Medium"
 
     return category, priority, round(percentile, 2)
+
+
+# -----------------------------------------------------------------------------
+# Input validation (messages are shown inside the modal, never as pop-ups)
+# -----------------------------------------------------------------------------
+
+def message_body(messages):
+    """Inline message content: one message as a sentence, several as a list."""
+    if len(messages) == 1:
+        return messages[0]
+    return html.Ul([html.Li(item) for item in messages], className="mb-0")
+
+
+def modal_error(lrn, content, color="warning"):
+    """Keep the modal open and show the message inside it. Other outputs are left alone."""
+    return (True, lrn, no_update, content, color, True, *([no_update] * 13))
+
+
+def measure_value(raw):
+    """Return the number as a float, or None if it is not a plain decimal number."""
+    if raw is None:
+        return None
+    text = str(raw).strip()
+    if not text or text == "." or text.count(".") > 1:
+        return None
+    if not all(ch.isdigit() or ch == "." for ch in text):
+        return None
+    return float(text)
+
+
+def too_many_decimals(raw):
+    text = str(raw).strip()
+    return "." in text and len(text.split(".", 1)[1]) > 2
+
+
+def check_measurements(height_raw, weight_raw):
+    """Return (errors, height_cm, weight_kg, bmi). Values are None when there are errors."""
+    missing = [label for label, raw in (("Height", height_raw), ("Weight", weight_raw))
+               if clean_text(raw) is None]
+    if missing:
+        return (["Please fill in all required fields. Missing: " + ", ".join(missing) + "."],
+                None, None, None)
+
+    errors = []
+    h_cm = measure_value(height_raw)
+    w_kg = measure_value(weight_raw)
+
+    if h_cm is None:
+        errors.append("Height must be a number in centimeters, with no letters or symbols.")
+    elif too_many_decimals(height_raw):
+        errors.append("Height can have at most 2 decimal places.")
+    elif not HEIGHT_MIN_CM <= h_cm <= HEIGHT_MAX_CM:
+        errors.append(f"Height must be between {HEIGHT_MIN_CM} and {HEIGHT_MAX_CM} cm.")
+
+    if w_kg is None:
+        errors.append("Weight must be a number in kilograms, with no letters or symbols.")
+    elif too_many_decimals(weight_raw):
+        errors.append("Weight can have at most 2 decimal places.")
+    elif not WEIGHT_MIN_KG <= w_kg <= WEIGHT_MAX_KG:
+        errors.append(f"Weight must be between {WEIGHT_MIN_KG} and {WEIGHT_MAX_KG} kg.")
+
+    if errors:
+        return errors, None, None, None
+
+    bmi = round(w_kg / ((h_cm / 100) ** 2), 2)
+    if not BMI_MIN <= bmi <= BMI_MAX:
+        return ([f"A height of {h_cm:g} cm and a weight of {w_kg:g} kg give a BMI of {bmi}, "
+                 f"which is outside the expected range ({BMI_MIN} to {BMI_MAX}). Check both values."],
+                None, None, None)
+    return [], h_cm, w_kg, bmi
+
+
+def check_assessment_date(record_date, ctx, today=None):
+    """Return (errors, assessed_on). The date must be real, not in the future, and in the quarter."""
+    if clean_text(record_date) is None:
+        return ["Select an assessment date."], None
+    try:
+        assessed_on = date.fromisoformat(str(record_date)[:10])
+    except ValueError:
+        return ["Assessment date must be a valid date."], None
+
+    errors = []
+    today = today or date.today()
+    if assessed_on > today:
+        errors.append("Assessment date cannot be in the future.")
+    if ctx and ctx["start"] and ctx["end"] and not ctx["start"] <= assessed_on <= ctx["end"]:
+        errors.append(
+            f"For {ctx['quarter']}, the assessment date must be between "
+            f"{fmt_period((ctx['start'], ctx['end']))}. Use the quarter buttons on the "
+            "class page to record into another quarter."
+        )
+    return errors, assessed_on
+
+
+def check_note(label, raw):
+    """Optional text field: letters, spaces, and common punctuation, up to 70 characters."""
+    text = clean_text(raw)
+    if text is None:
+        return []
+    if len(text) > NOTE_MAX:
+        return [f"{label} must be {NOTE_MAX} characters or fewer."]
+    if not all(ch.isalpha() or ch in NOTE_EXTRA_CHARS for ch in text):
+        return [f"{label} may only contain letters, spaces, and . , ' - / ( )."]
+    if not any(ch.isalpha() for ch in text):
+        return [f"{label} must contain at least one letter."]
+    return []
+
+
+def check_student_for_who(age_months, sex):
+    """Return a message if the student cannot be assessed against the WHO reference, else None."""
+    if age_months is None:
+        return ("This student has no birthdate on file. Add it in Student Details first; "
+                "age is calculated from it.")
+    if valid_who_age_months(age_months) is None:
+        return ("Students must be 5 to 19 years old for the WHO BMI-for-age reference. "
+                "Check the birthdate in Student Details.")
+    if sex not in WHO_FILES:
+        return "Student sex must be Male or Female in Student Details before a Z-score can be calculated."
+    return None
+
 
 # App Layout
 layout = html.Div(
@@ -709,13 +839,19 @@ def health_modal(_open, _cancel, _save, _history_refresh, pathname, current_lrn,
         if current_lrn is None or ctx is None:
             raise PreventUpdate
         class_id = ctx["class_id"]
-        # Recalculate server-side; never trust a client-supplied BMI/category.
-        h_cm, w_kg = numeric(height), numeric(weight)
-        if h_cm is None or h_cm <= 0 or w_kg is None or w_kg <= 0:
-            return (True, current_lrn, no_update, "Enter a valid height and weight.", "warning", True,
-                    *([no_update] * 13))
-        
-        calculated_bmi = round(w_kg / ((h_cm / 100) ** 2), 2)
+
+        # Check every input first, so all problems are reported together.
+        errors, h_cm, w_kg, calculated_bmi = check_measurements(height, weight)
+        date_errors, _ = check_assessment_date(record_date, ctx)
+        errors += date_errors
+        errors += check_note("Dietary restrictions", dietary)
+        errors += check_note("Allergy", allergy)
+        if is_year_ended(ctx["year"]):
+            errors.append(
+                f"Academic year {ctx['year']} has ended; health records can no longer be added."
+            )
+        if errors:
+            return modal_error(current_lrn, message_body(errors))
 
         student_info = db.getDataFromDB(
             f"""SELECT {age_months_sql('student_birthdate')} AS age_months, student_sex::text
@@ -723,51 +859,33 @@ def health_modal(_open, _cancel, _save, _history_refresh, pathname, current_lrn,
             [int(current_lrn)], ["age_months", "sex"]
         )
         if student_info is None or student_info.empty:
-            return (True, current_lrn, no_update, "Student birthdate and sex could not be retrieved.", "warning", True,
-                    *([no_update] * 13))
+            return modal_error(current_lrn, "Student birthdate and sex could not be retrieved.")
 
         student_age_months = numeric(student_info.iloc[0]["age_months"])
         student_sex = clean_text(student_info.iloc[0]["sex"])
-        if student_age_months is None:
-            return (True, current_lrn, no_update,
-                    "This student has no birthdate on file. Add it in Student Details first; age is calculated from it.",
-                    "warning", True, *([no_update] * 13))
+        age_error = check_student_for_who(student_age_months, student_sex)
+        if age_error:
+            return modal_error(current_lrn, age_error)
+
         try:
             calculated_z_score = calculate_bmi_z_score(
                 calculated_bmi, student_age_months, student_sex
             )
         except (FileNotFoundError, ValueError, OSError) as exc:
-            return (True, current_lrn, no_update, str(exc), "danger", True,
-                    *([no_update] * 13))
+            return modal_error(current_lrn, str(exc), "danger")
 
         category, calculated_priority, calculated_percentile = classify_percentile(
             calculated_z_score
         )
         if category is None:
-            return (True, current_lrn, no_update,
-                    "A WHO BMI-for-age Z-score could not be calculated. Check the student's birthdate (age must be 5–19), sex, and WHO reference files.",
-                    "warning", True, *([no_update] * 13))
+            return modal_error(
+                current_lrn,
+                "A WHO BMI-for-age Z-score could not be calculated. Check the student's birthdate, "
+                "sex, and WHO reference files.",
+            )
 
         # Priority is calculated from the percentile, not manually selected.
         priority = calculated_priority
-
-        if not record_date:
-            return (True, current_lrn, no_update, "Select an assessment date.", "warning", True,
-                    *([no_update] * 13))
-
-        if is_year_ended(ctx["year"]):
-            return (True, current_lrn, no_update,
-                    f"Academic year {ctx['year']} has ended; health records can no longer be added.",
-                    "warning", True, *([no_update] * 13))
-
-        # The assessment belongs to the quarter whose dates contain it.
-        assessed_on = date.fromisoformat(str(record_date)[:10])
-        if ctx["start"] and ctx["end"] and not ctx["start"] <= assessed_on <= ctx["end"]:
-            return (True, current_lrn, no_update,
-                    f"For {ctx['quarter']}, the assessment date must be between "
-                    f"{fmt_period((ctx['start'], ctx['end']))}. Use the quarter buttons on the "
-                    "class page to record into another quarter.",
-                    "warning", True, *([no_update] * 13))
 
         try:
             # Confirm the student is actively enrolled in this class.
@@ -810,11 +928,9 @@ def health_modal(_open, _cancel, _save, _history_refresh, pathname, current_lrn,
             return (False, None, no_update, "", "success", False,
                     *([no_update] * 13))
         except ValueError as exc:
-            return (True, current_lrn, no_update, str(exc), "warning", True,
-                    *([no_update] * 13))
+            return modal_error(current_lrn, str(exc))
         except Exception as exc:
-            return (True, current_lrn, no_update, f"Unable to save health record: {exc}", "danger", True,
-                    *([no_update] * 13))
+            return modal_error(current_lrn, f"Unable to save health record: {exc}", "danger")
     raise PreventUpdate
 
 
@@ -835,10 +951,9 @@ def health_modal(_open, _cancel, _save, _history_refresh, pathname, current_lrn,
     ],
 )
 def calculate_bmi(height, weight, current_lrn):
-    h_cm, w_kg = numeric(height), numeric(weight)
-
-    if h_cm is None or h_cm <= 0 or w_kg is None or w_kg <= 0:
-        return None, None, None, None, "Enter valid height and weight.", None, None
+    errors, h_cm, w_kg, bmi = check_measurements(height, weight)
+    if errors:
+        return None, None, None, None, message_body(errors), None, None
 
     if current_lrn is None:
         return None, None, None, None, "Open a student's health record first.", None, None
@@ -851,13 +966,11 @@ def calculate_bmi(height, weight, current_lrn):
     if student_info is None or student_info.empty:
         return None, None, None, None, "Student birthdate and sex could not be retrieved.", None, None
 
-    bmi = round(w_kg / ((h_cm / 100) ** 2), 2)
     age_months = numeric(student_info.iloc[0]["age_months"])
     sex = clean_text(student_info.iloc[0]["sex"])
-    if age_months is None:
-        return (bmi, None, None, None,
-                "This student has no birthdate on file. Add it in Student Details first; age is calculated from it.",
-                None, None)
+    age_error = check_student_for_who(age_months, sex)
+    if age_error:
+        return bmi, None, None, None, age_error, None, None
 
     try:
         z_score = calculate_bmi_z_score(bmi, age_months, sex)

@@ -328,6 +328,8 @@ def dl_load_list(log_date, _refresh, pathname, year, userid):
                sc.student_section AS section,
                dl.attendance_status AS status,
                rt.teacher_name AS recorded_by_name,
+               lr.dietary_restrictions AS dietary,
+               lr.allergy AS allergy,
                lr.z_score
         FROM program_enrolment pe
             JOIN student s ON s.student_lrn = pe.student_lrn
@@ -340,7 +342,7 @@ def dl_load_list(log_date, _refresh, pathname, year, userid):
             LEFT JOIN users ru ON ru.user_id = dl.recorded_by
             LEFT JOIN teacher rt ON rt.employee_id = ru.employee_id
             LEFT JOIN LATERAL (
-                SELECT h.z_score
+                SELECT h.z_score, h.dietary_restrictions, h.allergy
                 FROM health_record h
                 WHERE h.student_lrn = pe.student_lrn
                 ORDER BY h.record_date DESC NULLS LAST, h.record_id DESC
@@ -355,7 +357,7 @@ def dl_load_list(log_date, _refresh, pathname, year, userid):
         sql,
         [year, log_day, employee_id, employee_id],
         ['enrolment_id', 'lrn', 'last_name', 'grade', 'section', 'status',
-         'recorded_by_name', 'z_score'],
+         'recorded_by_name', 'dietary', 'allergy', 'z_score'],
     )
 
     if df is None or df.empty:
@@ -369,17 +371,27 @@ def dl_load_list(log_date, _refresh, pathname, year, userid):
     small = {'padding': '0.1rem 0.5rem', 'fontSize': '0.8rem', 'lineHeight': '1.4'}
     cell = {'padding': '0.25rem 0.5rem'}
 
+    def text_or_dash(value):
+        if value is None or pd.isna(value) or not str(value).strip():
+            return '—'
+        return str(value).strip()
+
     rows = []
     for _, r in df.iterrows():
         enrolment_id = int(r['enrolment_id'])
         status = status_from_bool(r['status'])
-        recorder = r['recorded_by_name']
-        recorder = '—' if recorder is None or pd.isna(recorder) else recorder
+        recorder = text_or_dash(r['recorded_by_name'])
+        dietary = text_or_dash(r['dietary'])
+        allergy = text_or_dash(r['allergy'])
 
         if status:
             status_cell = dbc.Badge(STATUS_LABEL[status], color=STATUS_COLOR[status])
         else:
             status_cell = html.Span('Not recorded', className='text-muted')
+
+        # Allergies are a safety item, so a recorded allergy is shown as a red badge
+        allergy_cell = (dbc.Badge(allergy, color='danger') if allergy != '—'
+                        else html.Span('—', className='text-muted'))
 
         rows.append(
             html.Tr(
@@ -414,6 +426,8 @@ def dl_load_list(log_date, _refresh, pathname, year, userid):
                         style=cell,
                     ),
                     html.Td(recorder, style=cell),
+                    html.Td(dietary, style=cell),
+                    html.Td(allergy_cell, style=cell),
                     html.Td(
                         dbc.Button(
                             'Check record',
@@ -434,7 +448,7 @@ def dl_load_list(log_date, _refresh, pathname, year, userid):
     header = html.Thead(
         html.Tr([html.Th(h, style=sticky) for h in [
             'LRN', 'Last Name', 'Grade & Section', 'Status', 'Attendance',
-            'Recorded By', '',
+            'Recorded By', 'Dietary Restrictions', 'Allergy', '',
         ]])
     )
     # The list scrolls inside its own box so the header and filters stay in view.
