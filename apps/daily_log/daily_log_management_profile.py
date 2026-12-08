@@ -82,6 +82,7 @@ layout = html.Div(
                    className='btn-outline-custom btn-sm mb-3'),
         html.H2(id='pf_title', className='page-header'),
         html.Div(id='pf_nav', className='d-flex gap-2 mb-3'),
+        html.Div(id='pf_summary', className='mb-3'),
 
         dbc.Card(
             dbc.CardBody(html.Div(id='pf_calendar')),
@@ -115,12 +116,35 @@ layout = html.Div(
 
 
 # =============================================================================
-# RENDER: title, previous/next links, and the month calendar
+# RENDER: title, navigation, summary, and the month calendar
 # =============================================================================
+
+def summary_strip(present, absent, no_record, rate):
+    def stat(label, value, color, first=False):
+        return html.Div(
+            [
+                html.Div(str(value), className=f'fs-4 fw-bold text-{color} lh-1'),
+                html.Div(label, className='small text-muted text-uppercase mt-1'),
+            ],
+            className='px-3 text-center' + ('' if first else ' border-start'),
+        )
+
+    rate_text = f'{rate:.0f}%' if rate is not None else '—'
+    return html.Div(
+        [
+            stat('Present', present, 'success', first=True),
+            stat('Absent', absent, 'danger'),
+            stat('No record', no_record, 'secondary'),
+            stat('Attendance rate', rate_text, 'primary'),
+        ],
+        className='d-inline-flex align-items-center bg-white rounded-3 shadow-sm border py-2 px-1',
+    )
+
 
 @app.callback(
     Output('pf_title', 'children'),
     Output('pf_nav', 'children'),
+    Output('pf_summary', 'children'),
     Output('pf_calendar', 'children'),
     Input('url', 'pathname'),
     Input('url', 'search'),
@@ -132,7 +156,7 @@ def pf_render(pathname, search, _refresh):
 
     enrolment_id, month_str = parse_params(search)
     if not enrolment_id:
-        return 'Attendance record', [], dbc.Alert(
+        return 'Attendance record', [], '', dbc.Alert(
             'Open a student from the Daily Log list.', color='info')
 
     year, month = map(int, month_str.split('-'))
@@ -150,7 +174,7 @@ def pf_render(pathname, search, _refresh):
         ['last_name', 'first_name'],
     )
     if name_df.empty:
-        return 'Student not found', [], dbc.Alert(
+        return 'Student not found', [], '', dbc.Alert(
             'This student could not be found.', color='warning')
 
     student = f"{name_df['last_name'][0]}, {name_df['first_name'][0]}"
@@ -173,6 +197,20 @@ def pf_render(pathname, search, _refresh):
             status_by_day[pd.Timestamp(r['log_date']).day] = status
 
     today = today_manila()
+
+    # Summary: school days (Mon to Fri) from the 1st up to today
+    days_in_month = calendar.monthrange(year, month)[1]
+    school_days = [
+        d for d in range(1, days_in_month + 1)
+        if datetime.date(year, month, d) <= today
+        and datetime.date(year, month, d).weekday() < 5
+    ]
+    present_count = sum(1 for d in school_days if status_by_day.get(d) == 'present')
+    absent_count = sum(1 for d in school_days if status_by_day.get(d) == 'absent')
+    no_record_count = len(school_days) - present_count - absent_count
+    marked = present_count + absent_count
+    rate = (present_count / marked * 100) if marked else None
+    summary = summary_strip(present_count, absent_count, no_record_count, rate)
 
     nav = [
         dbc.Button('← Previous month',
@@ -230,7 +268,7 @@ def pf_render(pathname, search, _refresh):
     )
 
     title = f"{student}: {first_day.strftime('%B %Y')}"
-    return title, nav, [calendar_table, legend]
+    return title, nav, summary, [calendar_table, legend]
 
 
 # =============================================================================

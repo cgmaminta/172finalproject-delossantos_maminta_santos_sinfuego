@@ -15,6 +15,13 @@ PROFILE_PATH = '/daily_log/daily_log_management_profile'
 STATUS_LABEL = {'present': 'Present', 'absent': 'Absent'}
 STATUS_COLOR = {'present': 'success', 'absent': 'danger'}
 
+CATEGORY_STYLE = {
+    'Vegetables': ('success', 'bi bi-flower1'),
+    'Meat & Protein': ('danger', 'bi bi-egg-fried'),
+    'Soup': ('warning', 'bi bi-cup-hot'),
+    'Fruits / Dessert': ('info', 'bi bi-apple'),
+}
+
 
 def today_manila():
     return datetime.datetime.now(ZoneInfo('Asia/Manila')).date()
@@ -47,11 +54,18 @@ layout = html.Div(
                     ],
                     md=4,
                 ),
+                dbc.Col(
+                    html.Div(id='dl_summary'),
+                    md=8,
+                    className='d-flex justify-content-md-end align-items-end mt-3 mt-md-0',
+                ),
             ],
-            className='mb-3',
+            className='mb-3 align-items-end',
         ),
 
         dbc.Alert(id='dl_alert', is_open=False, dismissable=True),
+
+        html.Div(id='dl_meals'),
 
         dbc.Card(
             dbc.CardBody(html.Div(id='dl_list')),
@@ -59,6 +73,133 @@ layout = html.Div(
         ),
     ]
 )
+
+
+# =============================================================================
+# MEALS: the meal plan for the selected date
+# =============================================================================
+
+@app.callback(
+    Output('dl_meals', 'children'),
+    Input('dl_date', 'date'),
+    Input('url', 'pathname'),
+)
+def dl_load_meals(log_date, pathname):
+    if pathname != PATH or not log_date:
+        raise PreventUpdate
+
+    log_day = datetime.date.fromisoformat(log_date)
+
+    sql = """
+        SELECT mpd.meal_category, m.meal_name, m.calories
+        FROM meal_plan mp
+            JOIN meal_plan_details mpd ON mpd.plan_id = mp.plan_id
+            JOIN meal m ON m.meal_id = mpd.meal_id
+        WHERE mp.plan_delete_ind = FALSE
+          AND mp.effective_date::date = %s
+        ORDER BY CASE mpd.meal_category
+                    WHEN 'Vegetables' THEN 1
+                    WHEN 'Meat & Protein' THEN 2
+                    WHEN 'Soup' THEN 3
+                    WHEN 'Fruits / Dessert' THEN 4
+                 END
+    """
+    df = db.getDataFromDB(
+        sql,
+        [log_day],
+        ['category', 'meal_name', 'calories'],
+    )
+
+    if df is None or df.empty:
+        return dbc.Alert('No meal plan for this date.', color='info', className='mb-3')
+
+    cols = []
+    for _, r in df.iterrows():
+        color, icon = CATEGORY_STYLE.get(r['category'], ('secondary', 'bi bi-circle'))
+        cols.append(
+            dbc.Col(
+                dbc.Card(
+                    dbc.CardBody([
+                        html.Div(
+                            [
+                                html.I(className=f'{icon} me-2'),
+                                html.Span(r['category'], className='small text-uppercase fw-semibold'),
+                            ],
+                            className=f'text-{color} mb-2',
+                        ),
+                        html.Div(r['meal_name'], className='fs-5 fw-semibold mb-1'),
+                        html.Div(f"{float(r['calories']):.0f} kcal", className='text-muted small'),
+                    ]),
+                    className='h-100 border-0 shadow-sm',
+                    style={'borderTop': f'4px solid var(--bs-{color})'},
+                ),
+                xs=12, sm=6, lg=3,
+                className='mb-3',
+            )
+        )
+
+    return html.Div([
+        html.H5('Meals for this date', className='mb-3'),
+        dbc.Row(cols, className='g-3'),
+    ], className='mb-3')
+
+
+# =============================================================================
+# SUMMARY: present / absent / not recorded counts for the selected date
+# =============================================================================
+
+@app.callback(
+    Output('dl_summary', 'children'),
+    Input('dl_date', 'date'),
+    Input('dl_refresh', 'data'),
+    Input('url', 'pathname'),
+)
+def dl_load_summary(log_date, _refresh, pathname):
+    if pathname != PATH or not log_date:
+        raise PreventUpdate
+
+    log_day = datetime.date.fromisoformat(log_date)
+
+    sql = """
+        SELECT COUNT(*) AS enrolled,
+               COUNT(*) FILTER (WHERE dl.attendance_status = TRUE)  AS present,
+               COUNT(*) FILTER (WHERE dl.attendance_status = FALSE) AS absent
+        FROM program_enrolment pe
+            JOIN student s ON s.student_lrn = pe.student_lrn
+            LEFT JOIN daily_log dl
+                   ON dl.enrolment_id = pe.enrolment_id
+                  AND dl.log_date::date = %s
+        WHERE COALESCE(pe.enrolment_status, TRUE) = TRUE
+          AND COALESCE(s.student_delete_ind, FALSE) = FALSE
+    """
+    df = db.getDataFromDB(sql, [log_day], ['enrolled', 'present', 'absent'])
+
+    if df is None or df.empty:
+        return ''
+
+    enrolled = int(df['enrolled'][0])
+    present = int(df['present'][0])
+    absent = int(df['absent'][0])
+    not_recorded = enrolled - present - absent
+
+    def stat(label, value, color, first=False):
+        return html.Div(
+            [
+                html.Div(str(value), className=f'fs-4 fw-bold text-{color} lh-1'),
+                html.Div(label, className='small text-muted text-uppercase mt-1'),
+            ],
+            className='px-3 text-center' + ('' if first else ' border-start'),
+        )
+
+    return html.Div(
+        [
+            stat('Present', present, 'success', first=True),
+            stat('Absent', absent, 'danger'),
+            stat('Not recorded', not_recorded, 'secondary'),
+            stat('Enrolled', enrolled, 'primary'),
+        ],
+        className='d-inline-flex align-items-center bg-white rounded-3 shadow-sm border py-2 px-1',
+    )
 
 
 # =============================================================================
