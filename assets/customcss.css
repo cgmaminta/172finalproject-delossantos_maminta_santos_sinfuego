@@ -1,4 +1,4 @@
-/*palette*/
+/* ===== Palette ===== */
 :root {
   --dark-green: #0A3323;
   --moss-green: #839958;
@@ -8,7 +8,13 @@
 
   --bs-body-color: var(--dark-green);
   --bs-card-color: var(--dark-green);
+
+  --present-bg: #2e7d4f;
+  --present-text: #ffffff;
+  --absent-bg: #c94a4a;
+  --absent-text: #ffffff;
 }
+
 /* ===== Home page background photo ===== */
 body:has(.hero-title) {
   background-image:
@@ -20,19 +26,46 @@ body:has(.hero-title) {
   background-attachment: fixed;
 }
 
-/* Hide the photo panel on the right, since the photo is now the background */
-body:has(.hero-title) .hero-panel {
-  display: none;
+/* ===== App-wide ===== */
+body {
+  background-color: var(--beige);
+  color: var(--dark-green);
+  font-family: Helvetica, Arial, sans-serif;
+  font-weight: 500;
+}
+
+.page-header {
+  color: var(--moss-green);
+  font-family: Helvetica, Arial, sans-serif;
+  font-weight: 800;
+  font-size: 1.5rem;
+  margin-top: 0.25rem;
+  margin-bottom: 0.75rem;
+}
+
+.text-primary {
+  color: var(--dark-green) !important;
+}
+
+.form-control::placeholder {
+  color: var(--dark-green);
+  opacity: 0.5;
+}
+
+.card,
+.card-body,
+.card h2,
+.card h3,
+.card label,
+.card .form-label,
+.card .col-form-label,
+.card p,
+.card a,
+.form-control {
+  color: var(--dark-green);
 }
 
 /* ===== Attendance calendar ===== */
-:root {
-  --present-bg: #2e7d4f;
-  --present-text: #ffffff;
-  --absent-bg: #c94a4a;
-  --absent-text: #ffffff;
-}
-
 .dl-calendar td,
 .dl-calendar th {
   text-align: center;
@@ -96,15 +129,6 @@ body:has(.hero-title) .hero-panel {
   border-color: var(--absent-bg);
 }
 
-.page-header {
-  color: var(--moss-green);
-  font-family: Helvetica, Arial, sans-serif;
-  font-weight: 650;
-  font-size: 1.5rem;
-  margin-top: 0.5rem;
-  margin-bottom: 1.5rem;
-}
-
 /* ===== Login page ===== */
 .login-wrap {
   display: flex;
@@ -135,6 +159,7 @@ body:has(.hero-title) .hero-panel {
 .login-subtitle {
   text-align: center;
   color: var(--moss-green);
+  font-weight: 500;
   margin-bottom: 1.5rem;
 }
 
@@ -171,6 +196,7 @@ body:has(.hero-title) .hero-panel {
 .login-divider-text {
   color: var(--moss-green);
   font-size: 0.9rem;
+  font-weight: 500;
   white-space: nowrap;
 }
 
@@ -179,15 +205,7 @@ body:has(.login-wrap) #page_content {
   margin-left: 0 !important;
 }
 
-/*app-wide design*/
-body {
-  background-color: var(--beige);
-  color: var(--dark-green);
-  font-family: Helvetica, Arial, sans-serif;
-}
-
-
-/*sidebar: icons only, expands on hover*/
+/* ===== Sidebar: icons only, expands on hover ===== */
 .app-sidebar {
   position: fixed;
   top: 0;
@@ -250,6 +268,7 @@ body {
 
 .sidebar-label {
   white-space: nowrap;
+  font-weight: 600;
   opacity: 0;
   transition: opacity 0.15s ease;
 }
@@ -269,6 +288,7 @@ body {
   text-decoration: none;
   white-space: nowrap;
   font-size: 0.95rem;
+  font-weight: 600;
 }
 .sidebar-link:hover {
   background-color: rgba(16, 86, 102, 0.237);
@@ -329,18 +349,7 @@ body {
   margin-left: 88px !important;
 }
 
-/*titles and text that use bootstrap's text-primary*/
-.text-primary {
-  color: var(--dark-green) !important;
-}
-
-/*form placeholders*/
-.form-control::placeholder {
-  color: var(--dark-green);
-  opacity: 0.5;
-}
-
-/*btns*/
+/* ===== Buttons ===== */
 .btn-primary {
   background-color: var(--midnight-green);
   border-color: var(--midnight-green);
@@ -361,7 +370,6 @@ body {
   --bs-btn-active-border-color: var(--dark-green);
 }
 
-/*other btns*/
 .btn-success {
   --bs-btn-bg: var(--midnight-green);
   --bs-btn-border-color: var(--midnight-green);
@@ -390,23 +398,10 @@ body {
   color: #fff;
 }
 
-.card,
-.card-body,
-.card h2,
-.card h3,
-.card label,
-.card .form-label,
-.card .col-form-label,
-.card p,
-.card a,
-.form-control {
-  color: var(--dark-green);
-}
-
-/*home page*/
+/* ===== Home page ===== */
 .hero-title {
   color: var(--dark-green);
-  font-weight: 800;
+  font-weight: 900;
   font-size: 2.8rem;
   line-height: 1.15;
 }
@@ -417,7 +412,7 @@ body {
 .hero-intro {
   color: var(--moss-green);
   font-size: 1.1rem;
-  font-weight: 400;
+  font-weight: 500;
   margin-top: 1rem;
 }
 .hero-panel {
@@ -434,4 +429,185 @@ body {
   object-fit: cover;
   border-radius: 24px;
   display: block;
+}
+
+/* Hide the photo panel on the right, since the photo is now the background */
+body:has(.hero-title) .hero-panel {
+  display: none;
+}
+
+/* ===== Role badge: fixed top right on every page ===== */
+.role-badge,
+.role-badge span,
+.role-badge strong {
+  color: #ffffff !important;
+  font-family: Helvetica, Arial, sans-serif;
+  font-weight: 600 !important;
+  text-shadow: none;
+}
+
+.role-badge {
+  position: fixed !important;
+  top: 14px !important;
+  right: 20px !important;
+  left: auto !important;
+  z-index: 1100 !important;
+  background-color: #1c4a3a !important;
+  font-size: 0.85rem;
+  padding: 0.45rem 1rem;
+  border-radius: 999px;
+  box-shadow: 0 4px 12px rgba(61, 53, 48, 0.18);
+  white-space: nowrap;
+  width: auto;
+  opacity: 1 !important;
+  filter: none !important;
+}
+
+.role-badge:empty {
+  display: none;
+}
+
+/* ===== Home: hero panel ===== */
+.home-hero {
+  background-color: rgba(255, 255, 255, 0.55);
+  border: 1px solid rgba(10, 51, 35, 0.08);
+  border-radius: 24px;
+  backdrop-filter: blur(4px);
+  box-shadow: 0 6px 24px rgba(10, 51, 35, 0.06);
+}
+
+/* ===== Home: shared card ===== */
+.home-card {
+  background-color: #ffffff;
+  border-radius: 12px;
+  box-shadow: 0 1px 6px rgba(10, 51, 35, 0.07);
+  border: 1px solid rgba(10, 51, 35, 0.06);
+  height: 100%;
+}
+
+.home-stats-title {
+  color: var(--dark-green);
+  font-weight: 800;
+  font-size: 1rem;
+  margin: 0 0 0.5rem;
+}
+
+/* ===== Home: stat cards (one line each) ===== */
+.home-stat-card {
+  display: flex;
+  flex-direction: row;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.5rem 0.9rem;
+  border-top: none;
+}
+.home-stat-label {
+  font-size: 0.66rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--dark-green);
+  opacity: 0.75;
+}
+.home-stat-value {
+  font-size: 1.3rem;
+  font-weight: 800;
+  line-height: 1;
+  color: var(--dark-green);
+}
+
+.home-stat-present    { border-top-color: var(--present-bg); }
+.home-stat-absent     { border-top-color: var(--absent-bg); }
+.home-stat-unrecorded { border-top-color: var(--moss-green); }
+
+.home-stat-present .home-stat-value { color: var(--present-bg); }
+.home-stat-absent .home-stat-value  { color: var(--absent-bg); }
+
+/* ===== Home: today's menu (compact) ===== */
+.home-menu-card {
+  padding: 0.7rem 0.9rem 0.8rem;
+}
+.home-menu-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  margin-bottom: 0.5rem;
+}
+.home-menu-title {
+  font-weight: 800;
+  font-size: 0.95rem;
+  color: var(--dark-green);
+}
+.home-menu-count {
+  font-size: 0.75rem;
+  color: var(--moss-green);
+  font-weight: 700;
+}
+
+/* Dish chips: one row, each chip sized to its text */
+/* Dish cards: fill the full width in an even grid */
+.home-dish-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 0.6rem;
+}
+.home-dish-item {
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+  padding: 0.6rem 0.8rem;
+  border-radius: 12px;
+  background: linear-gradient(135deg, #ffffff 0%, #f7f9f2 100%);
+  border: 1px solid rgba(131, 153, 88, 0.45);
+  box-shadow: 0 1px 3px rgba(10, 51, 35, 0.05);
+  min-width: 0;
+}
+.home-dish-icon {
+  width: 2.3rem;
+  height: 2.3rem;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  background-color: var(--midnight-green);
+  color: var(--beige);
+  font-size: 1.05rem;
+}
+.home-dish-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+}
+.home-dish-category {
+  font-size: 0.66rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--moss-green);
+}
+.home-dish-name {
+  font-weight: 800;
+  font-size: 0.95rem;
+  line-height: 1.25;
+  color: var(--dark-green);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.home-dish-kcal {
+  flex-shrink: 0;
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: var(--dark-green);
+  background-color: rgba(131, 153, 88, 0.15);
+  padding: 0.2rem 0.55rem;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+.home-dish-empty {
+  font-size: 0.85rem;
+  opacity: 0.7;
 }
