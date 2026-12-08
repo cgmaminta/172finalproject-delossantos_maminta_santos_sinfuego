@@ -42,6 +42,9 @@ app.layout = html.Div(
         # depending on who is logged in (it was html.Div(cm.navbar, id="navbar_div")).
         html.Div(id="navbar_div"),
 
+        # >>> ADDED: role indicator, top right on every page (empty when logged out)
+        html.Div(id="role_badge", className="role-badge"),
+
         # Selected page is rendered here
         html.Div(id="page_content", className="m-2 p-2"),
     ]
@@ -60,6 +63,19 @@ def render_navbar(userid):
         return cm.build_navbar(None)
 
     return cm.build_navbar(user["designation"])
+
+
+# >>> ADDED: shows "You are viewing as: [Role]" on every page
+@app.callback(
+    Output("role_badge", "children"),
+    Input("currentuserid", "data"),
+)
+def show_role_badge(userid):
+    user = access.get_user(userid)
+    if user is None:
+        return ""
+    label = access.DESIGNATIONS.get(user["designation"], "Staff")
+    return html.Span(["You are viewing as: ", html.Strong(label)])
 
 
 @app.callback(
