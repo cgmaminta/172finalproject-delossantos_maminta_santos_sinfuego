@@ -117,10 +117,11 @@ def login_user(loginbtn, username, password):
 
         # Also checks the employee roster: the account must be linked to an
         # active employee record.
+        # Changed to t.emplo
         sql = """
             SELECT u.user_id, COALESCE(t.employee_active, FALSE) AS active
             FROM users u
-            LEFT JOIN teacher t ON t.employee_id = u.employee_id
+            LEFT JOIN teacher t ON t.employee_id = u.employee_id 
             WHERE u.user_name = %s
               AND u.user_password = %s
               AND NOT u.user_delete_ind

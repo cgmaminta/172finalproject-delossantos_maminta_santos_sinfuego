@@ -8,6 +8,87 @@ from app import app
 from apps import dbconnect as db
 
 
+# ---------------------------------------------------------------------------
+# Embedded CSS (kept in this Python module)
+# ---------------------------------------------------------------------------
+
+MEAL_PLANS_CSS = """
+/* Plan / Meals navigation */
+.mp-navigation-tabs .tab {
+    min-height: 42px !important;
+    transition: background-color 180ms ease, color 180ms ease;
+}
+
+.mp-navigation-tabs .tab--selected {
+    background-color: #0A3323 !important;
+    color: #FFFFFF !important;
+    border-top: 3px solid #839958 !important;
+}
+
+.mp-navigation-tabs .tab:hover,
+.mp-navigation-tabs .tab--selected:hover {
+    background-color: #839958 !important;
+    color: #FFFFFF !important;
+}
+
+.mp-navigation-tabs .tab:hover * {
+    color: #FFFFFF !important;
+}
+
+/* Separate header and individual meal cards */
+.mp-catalog-header-card {
+    background-color: #839958 !important;
+    color: #FFFFFF !important;
+    border: 1px solid #839958 !important;
+    border-radius: 0.65rem !important;
+    margin-bottom: 0.65rem;
+}
+
+.mp-catalog-grid {
+    display: grid;
+    grid-template-columns: 22% 19% 17% 25% 17%;
+    align-items: center;
+    column-gap: 0;
+}
+
+.mp-catalog-header-grid {
+    font-weight: 700;
+    color: #FFFFFF;
+}
+
+.mp-catalog-header-grid > div {
+    padding: 0.35rem 0.5rem;
+}
+
+.mp-catalog-row-card {
+    background: #FFFFFF !important;
+    border: 1px solid #D8DDD2 !important;
+    border-radius: 0.55rem !important;
+    margin-bottom: 0.55rem;
+}
+
+.mp-catalog-row-grid > div {
+    padding: 0.8rem 0.5rem;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+@media (max-width: 768px) {
+    .mp-catalog-header-card,
+    .mp-catalog-row-card {
+        min-width: 700px;
+    }
+}
+
+"""
+
+if "meal-plans-inline-css" not in app.index_string:
+    app.index_string = app.index_string.replace(
+        "</head>",
+        f"<style id='meal-plans-inline-css'>{MEAL_PLANS_CSS}</style>\n</head>"
+    )
+
+
 PAGE_PATH = "/meal_plans/meal_plans_management"
 
 CATEGORIES = [
@@ -16,6 +97,17 @@ CATEGORIES = [
     "Soup",
     "Fruits / Dessert",
 ]
+
+CATEGORY_COLORS = {
+    "Vegetables": "#25834A",       # green
+    "Meat & Protein": "#C43D3D",   # red
+    "Soup": "#C49A16",             # yellow / gold
+    "Fruits / Dessert": "#2878C7", # blue
+}
+
+
+def _category_color(category):
+    return CATEGORY_COLORS.get(category, "#839958")
 
 
 # ---------------------------------------------------------------------------
@@ -304,7 +396,33 @@ def _save_meal_and_assignment(context, mode, selected_meal, meal_name,
         conn.close()
 
 
-def _deactivate_meal(meal_id):
+
+def _remove_meal_from_plan(service_date, category):
+    """Remove one category assignment from a single service date."""
+    conn = _connect()
+    try:
+        cur = conn.cursor()
+        cur.execute(
+            """
+            DELETE FROM meal_plan_details mpd
+            USING meal_plan mp
+            WHERE mp.plan_id = mpd.plan_id
+              AND mp.effective_date::date = %s
+              AND mp.plan_delete_ind = FALSE
+              AND mpd.meal_category = %s
+            """,
+            (date.fromisoformat(service_date), category),
+        )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def _delete_meal(meal_id):
+    """Remove a meal from the active catalog without breaking historical plan references."""
     conn = _connect()
     try:
         cur = conn.cursor()
@@ -341,12 +459,12 @@ def _day_panel(service_date, meals, edit_mode=False):
             html.Div(
                 [
                     html.Div(category, className="fw-semibold mb-1",
-                             style={"fontSize": "0.82rem", "color": "#123F3A"}),
+                             style={"fontSize": "0.82rem", "color": _category_color(category)}),
                     value,
                     dbc.Button(
                         "Change meal",
                         id={"type": "mp_edit_assigned_meal", "date": service_date.isoformat(), "category": category},
-                        color="secondary", outline=True, size="sm", className="mt-2",
+                        color="danger", outline=True, size="sm", className="mt-2",
                         style={"display": "inline-block" if edit_mode and meal else "none"},
                     ),
                 ],
@@ -362,12 +480,12 @@ def _day_panel(service_date, meals, edit_mode=False):
                     html.Div(service_date.strftime("%A"),
                              style={"fontSize": "0.78rem", "fontWeight": "700",
                                     "letterSpacing": "0.04em", "textTransform": "uppercase",
-                                    "color": "#145B50"}),
+                                    "color": "#FFFFFF"}),
                     html.Div(service_date.strftime("%b %d, %Y"),
                              style={"fontSize": "1.05rem", "fontWeight": "700",
-                                    "color": "#073F39"}),
+                                    "color": "#FFFFFF"}),
                 ],
-                style={"backgroundColor": "#E7EBDD", "borderBottom": "1px solid #D5DCCF",
+                style={"backgroundColor": "#839958", "borderBottom": "1px solid #6F8349",
                        "padding": "0.85rem 0.75rem"},
             ),
             dbc.CardBody(
@@ -381,7 +499,15 @@ def _day_panel(service_date, meals, edit_mode=False):
                     dbc.Button(
                         "Done Editing" if edit_mode else "Edit Plan",
                         id={"type": "mp_toggle_plan_edit", "date": service_date.isoformat()},
-                        color="secondary", outline=True, size="sm", className="w-100 mt-2",
+                        color="success" if edit_mode else "danger",
+                        outline=not edit_mode,
+                        size="sm",
+                        className="w-100 mt-2",
+                        style={
+                            "backgroundColor": "#839958" if edit_mode else "#FFFFFF",
+                            "borderColor": "#839958" if edit_mode else "#DC3545",
+                            "color": "#FFFFFF" if edit_mode else "#DC3545",
+                        },
                     ),
                 ],
                 style={"padding": "0.65rem 0.75rem"},
@@ -398,11 +524,11 @@ layout = html.Div(
         dcc.Store(id="mp_selected_date", data=date.today().isoformat()),
         dcc.Store(id="mp_modal_context", data={}),
         dcc.Store(id="mp_refresh", data=0),
-        dcc.Store(id="mp_plan_edit_mode", data=False),
+        dcc.Store(id="mp_plan_edit_mode", data=[]),
         html.Div(
             [
                 html.H2("Meal Plans", className="fw-bold mb-1",
-                        style={"color": "#073F39", "fontSize": "2rem"}),
+                        style={"color": "#0A3323", "fontSize": "2rem"}),
                 html.P(
                     "Create and organize weekly menus by assigning meals to each day of the feeding program.",
                     className="text-muted mb-3",
@@ -414,10 +540,23 @@ layout = html.Div(
         dcc.Tabs(
             id="mp_tabs",
             value="plan",
-            colors={"border": "#D8DDD2", "primary": "#145B50", "background": "#F0EED8"},
+            className="mp-navigation-tabs",
+            colors={"border": "#D8DDD2", "primary": "#0A3323", "background": "#F0EED8"},
             children=[
-                dcc.Tab(label="Plan", value="plan"),
-                dcc.Tab(label="Meals", value="meals"),
+                dcc.Tab(label="Plan", value="plan",
+                        className="mp-navigation-tab",
+                        style={"padding": "9px 18px", "height": "42px", "lineHeight": "22px",
+                               "transition": "background-color 180ms ease, color 180ms ease"},
+                        selected_style={"padding": "9px 18px", "height": "42px", "lineHeight": "22px",
+                                        "backgroundColor": "#0A3323", "color": "#FFFFFF",
+                                        "borderTop": "3px solid #839958"}),
+                dcc.Tab(label="Meals", value="meals",
+                        className="mp-navigation-tab",
+                        style={"padding": "9px 18px", "height": "42px", "lineHeight": "22px",
+                               "transition": "background-color 180ms ease, color 180ms ease"},
+                        selected_style={"padding": "9px 18px", "height": "42px", "lineHeight": "22px",
+                                        "backgroundColor": "#0A3323", "color": "#FFFFFF",
+                                        "borderTop": "3px solid #839958"}),
             ],
         ),
         html.Div(
@@ -426,7 +565,7 @@ layout = html.Div(
                 html.Div(
                     [
                         dbc.Button("‹ Previous", id="mp_previous_week", color="secondary", outline=True, size="sm"),
-                        dbc.Button("Next ›", id="mp_next_week", color="secondary", outline=True, size="sm"),
+                        dbc.Button("Next ›", id="mp_next_week", color="success", outline=False, size="sm"),
                         dcc.DatePickerSingle(
                             id="mp_date_picker",
                             date=date.today().isoformat(),
@@ -440,7 +579,7 @@ layout = html.Div(
                 html.Div(
                     id="mp_week_label",
                     className="fw-bold mb-3",
-                    style={"color": "#073F39", "fontSize": "1.15rem"},
+                    style={"color": "#0A3323", "fontSize": "1.15rem"},
                 ),
                 html.Div(
                     id="mp_week_content",
@@ -544,6 +683,8 @@ layout = html.Div(
                 ),
                 dbc.ModalFooter(
                     [
+                        dbc.Button("Delete", id="mp_modal_delete", color="danger", outline=True,
+                                   className="me-auto", style={"display": "none"}),
                         dbc.Button("Cancel", id="mp_modal_cancel", color="secondary", outline=True),
                         dbc.Button("Save", id="mp_modal_save", color="primary"),
                     ]
@@ -610,7 +751,12 @@ def render_week(selected_date, refresh, edit_mode):
     week_end = week_start + timedelta(days=6)
     try:
         days = _get_week_rows(week_start)
-        panels = [_day_panel(day, meals, edit_mode) for day, meals in days]
+        # Editing is tracked independently for each date.
+        edit_dates = set(edit_mode or [])
+        panels = [
+            _day_panel(day, meals, day.isoformat() in edit_dates)
+            for day, meals in days
+        ]
         return f"Week of {week_start.strftime('%B %d')} – {week_end.strftime('%B %d, %Y')}", panels
     except Exception as exc:
         return "Weekly meal plan", dbc.Alert(f"Could not load meal plans: {exc}", color="danger")
@@ -622,10 +768,27 @@ def render_week(selected_date, refresh, edit_mode):
     State("mp_plan_edit_mode", "data"),
     prevent_initial_call=True,
 )
-def toggle_plan_edit_mode(n_clicks, edit_mode):
-    if not any(n_clicks or []):
+def toggle_plan_edit_mode(n_clicks, edit_dates):
+    # Use the date embedded in the button ID so only that day's card toggles.
+    triggered = callback_context.triggered_id
+    if not isinstance(triggered, dict) or triggered.get("type") != "mp_toggle_plan_edit":
         raise PreventUpdate
-    return not bool(edit_mode)
+
+    # Ignore pattern-matching callbacks that were not caused by an actual click.
+    if not callback_context.triggered or not callback_context.triggered[0].get("value"):
+        raise PreventUpdate
+
+    selected_date = triggered.get("date")
+    if not selected_date:
+        raise PreventUpdate
+
+    edit_dates = list(edit_dates or [])
+    if selected_date in edit_dates:
+        edit_dates.remove(selected_date)
+    else:
+        edit_dates.append(selected_date)
+
+    return edit_dates
 
 
 @app.callback(
@@ -643,32 +806,40 @@ def toggle_plan_edit_mode(n_clicks, edit_mode):
     Output("mp_new_meal_allergens", "value"),
     Output("mp_modal_title", "children"),
     Output("mp_modal_message", "children"),
+    Output("mp_modal_delete", "style"),
     Input({"type": "mp_add_meal_day", "date": ALL}, "n_clicks"),
     Input("mp_catalog_add", "n_clicks"),
     Input("mp_modal_cancel", "n_clicks"),
+    Input("mp_modal_delete", "n_clicks"),
     Input({"type": "mp_edit_assigned_meal", "date": ALL, "category": ALL}, "n_clicks"),
     Input({"type": "mp_edit_catalog_meal", "meal_id": ALL}, "n_clicks"),
     State("mp_selected_date", "data"),
     prevent_initial_call=True,
 )
-def open_or_close_modal(add_day_clicks, catalog_click, cancel_click,
+def open_or_close_modal(add_day_clicks, catalog_click, cancel_click, delete_click,
                         edit_assignment_clicks, edit_catalog_clicks, selected_date):
     triggered = callback_context.triggered_id
 
-    empty = (None, [], None, [], None, None, "existing", None, None, [], "Add Meal", "")
+    hidden_delete = {"display": "none"}
+    visible_delete = {"display": "inline-block"}
+
+    if triggered == "mp_modal_delete":
+        context = callback_context.states.get("mp_modal_context.data")
+        # The delete action is handled in its own callback below.
+        raise PreventUpdate
 
     if triggered == "mp_modal_cancel":
         if not cancel_click:
             raise PreventUpdate
         return (False, no_update, no_update, no_update, no_update, no_update,
                 no_update, no_update, no_update, no_update, no_update, no_update,
-                no_update, "")
+                no_update, "", hidden_delete)
 
     if triggered == "mp_catalog_add":
         if not catalog_click:
             raise PreventUpdate
         return (True, {"mode": "catalog"}, "Register a meal in the catalog.",
-                [], None, [], None, None, "new", None, None, [], "Add Meal", "")
+                [], None, [], None, None, "new", None, None, [], "Add Meal", "", hidden_delete)
 
     if isinstance(triggered, dict) and triggered.get("type") == "mp_add_meal_day":
         if not any(item.get("value") for item in callback_context.triggered):
@@ -682,13 +853,13 @@ def open_or_close_modal(add_day_clicks, catalog_click, cancel_click,
         except Exception as exc:
             category_options = []
             return (True, context, "Select a category for this day.", [], None, [], None,
-                    None, "existing", None, None, [], "Add Meal", dbc.Alert(str(exc), color="danger"))
+                    None, "existing", None, None, [], "Add Meal", dbc.Alert(str(exc), color="danger"), hidden_delete)
         if not available:
             return (False, no_update, no_update, no_update, no_update, no_update,
                     no_update, no_update, no_update, no_update, no_update, no_update,
-                    no_update, dbc.Alert("All meal categories already have an assignment for this day.", color="info"))
+                    no_update, dbc.Alert("All meal categories already have an assignment for this day.", color="info"), hidden_delete)
         return (True, context, "Select an available category, then choose or create a meal.",
-                [], None, category_options, None, None, "existing", None, None, [], "Add Meal", "")
+                [], None, category_options, None, None, "existing", None, None, [], "Add Meal", "", hidden_delete)
 
     if isinstance(triggered, dict) and triggered.get("type") == "mp_edit_assigned_meal":
         if not any(item.get("value") for item in callback_context.triggered):
@@ -704,11 +875,11 @@ def open_or_close_modal(add_day_clicks, catalog_click, cancel_click,
             current_meal = day_meals.get(category, {}).get("meal_id")
             return (True, context, f"Change the {category} meal for {date.fromisoformat(service_date).strftime('%A, %B %d, %Y')}.",
                     options, current_meal, [{"label": category, "value": category}], category,
-                    None, "existing", None, None, [], "Edit Plan Meal", "")
+                    None, "existing", None, None, [], "Edit Plan Meal", "", visible_delete)
         except Exception as exc:
             return (False, no_update, no_update, no_update, no_update, no_update,
                     no_update, no_update, no_update, no_update, no_update, no_update,
-                    no_update, dbc.Alert(f"Could not load the assigned meal: {exc}", color="danger"))
+                    no_update, dbc.Alert(f"Could not load the assigned meal: {exc}", color="danger"), hidden_delete)
 
     if isinstance(triggered, dict) and triggered.get("type") == "mp_edit_catalog_meal":
         if not any(item.get("value") for item in callback_context.triggered):
@@ -718,11 +889,11 @@ def open_or_close_modal(add_day_clicks, catalog_click, cancel_click,
             meal, allergens = _get_meal_details(meal_id)
             return (True, {"mode": "catalog_edit", "meal_id": meal_id},
                     "Update the meal details in the catalog.", [], None, [], None,
-                    meal[2], "new", meal[1], meal[3], allergens, "Edit Meal", "")
+                    meal[2], "new", meal[1], meal[3], allergens, "Edit Meal", "", visible_delete)
         except Exception as exc:
             return (False, no_update, no_update, no_update, no_update, no_update,
                     no_update, no_update, no_update, no_update, no_update, no_update,
-                    no_update, dbc.Alert(f"Could not load meal details: {exc}", color="danger"))
+                    no_update, dbc.Alert(f"Could not load meal details: {exc}", color="danger"), hidden_delete)
 
     raise PreventUpdate
 
@@ -839,47 +1010,102 @@ def render_catalog(search_text, category_filter, refresh):
             meals = [m for m in meals if needle in m[1].lower() or needle in m[4].lower()]
         if not meals:
             return dbc.Alert("No registered meals match your search.", color="light")
-        header = html.Thead(html.Tr([
-            html.Th("Meal"), html.Th("Category"), html.Th("Calories / serving"),
-            html.Th("Possible allergens"), html.Th("Action"),
-        ]))
-        body_rows = []
+        header_card = dbc.Card(
+            dbc.CardBody(
+                html.Div(
+                    [
+                        html.Div("Meal"),
+                        html.Div("Category"),
+                        html.Div("Calories / Serving"),
+                        html.Div("Possible Allergens"),
+                        html.Div("Action"),
+                    ],
+                    className="mp-catalog-grid mp-catalog-header-grid",
+                ),
+                className="py-2 px-3",
+            ),
+            className="mp-catalog-header-card",
+        )
+
+        meal_cards = []
         for meal_id, name, category, calories, allergens in meals:
-            body_rows.append(html.Tr([
-                html.Td(name),
-                html.Td(category),
-                html.Td(f"{calories:g} kcal"),
-                html.Td(allergens or "None listed"),
-                html.Td([
-                    dbc.Button(
-                        "Edit",
-                        id={"type": "mp_edit_catalog_meal", "meal_id": meal_id},
-                        color="info", outline=True, size="sm", className="me-2",
+            meal_cards.append(
+                dbc.Card(
+                    dbc.CardBody(
+                        html.Div(
+                            [
+                                html.Div(name),
+                                html.Div(
+                                    category,
+                                    style={"color": _category_color(category), "fontWeight": "600"},
+                                ),
+                                html.Div(f"{calories:g} kcal"),
+                                html.Div(allergens or "None listed"),
+                                html.Div(
+                                    [
+                                        dbc.Button(
+                                            "Edit",
+                                            id={"type": "mp_edit_catalog_meal", "meal_id": meal_id},
+                                            color="info", outline=True, size="sm", className="me-2",
+                                        ),
+                                        dbc.Button(
+                                            "Delete",
+                                            id={"type": "mp_delete_meal", "meal_id": meal_id},
+                                            color="danger", outline=False, size="sm",
+                                        ),
+                                    ]
+                                ),
+                            ],
+                            className="mp-catalog-grid mp-catalog-row-grid",
+                        ),
+                        className="py-1 px-3",
                     ),
-                    dbc.Button(
-                        "Deactivate",
-                        id={"type": "mp_deactivate_meal", "meal_id": meal_id},
-                        color="danger", outline=True, size="sm",
-                    ),
-                ]),
-            ]))
-        return dbc.Table([header, html.Tbody(body_rows)], bordered=False, hover=True, responsive=True, size="sm")
+                    className="mp-catalog-row-card",
+                )
+            )
+
+        return html.Div([header_card, *meal_cards], className="w-100")
     except Exception as exc:
         return dbc.Alert(f"Could not load meal catalog: {exc}", color="danger")
 
 
 @app.callback(
+    Output("mp_meal_modal", "is_open", allow_duplicate=True),
     Output("mp_refresh", "data", allow_duplicate=True),
-    Input({"type": "mp_deactivate_meal", "meal_id": ALL}, "n_clicks"),
+    Output("mp_modal_message", "children", allow_duplicate=True),
+    Output("mp_modal_delete", "style", allow_duplicate=True),
+    Input("mp_modal_delete", "n_clicks"),
+    State("mp_modal_context", "data"),
     State("mp_refresh", "data"),
     prevent_initial_call=True,
 )
-def deactivate_meal(clicks, refresh):
+def delete_from_modal(n_clicks, context, refresh):
+    if not n_clicks or not context:
+        raise PreventUpdate
+    try:
+        if context.get("mode") == "plan" and context.get("editing"):
+            _remove_meal_from_plan(context["date"], context["category"])
+        elif context.get("mode") == "catalog_edit":
+            _delete_meal(context["meal_id"])
+        else:
+            raise ValueError("There is no saved meal or plan assignment to delete.")
+        return False, (refresh or 0) + 1, "", {"display": "none"}
+    except Exception as exc:
+        return True, no_update, dbc.Alert(f"Unable to delete: {exc}", color="danger"), {"display": "inline-block"}
+
+
+@app.callback(
+    Output("mp_refresh", "data", allow_duplicate=True),
+    Input({"type": "mp_delete_meal", "meal_id": ALL}, "n_clicks"),
+    State("mp_refresh", "data"),
+    prevent_initial_call=True,
+)
+def delete_meal(clicks, refresh):
     triggered = callback_context.triggered_id
     if not isinstance(triggered, dict) or not any(clicks or []):
         raise PreventUpdate
     try:
-        _deactivate_meal(triggered["meal_id"])
+        _delete_meal(triggered["meal_id"])
         return (refresh or 0) + 1
     except Exception:
         raise PreventUpdate
