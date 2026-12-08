@@ -264,8 +264,10 @@ layout = html.Div([
     State("currentuserid", "data")
 )
 def render_roster(pathname, refresh, search_name, filter_designation, filter_status, userid):
-    if pathname != PAGE_PATH or not is_principal(userid):
+    user = access.get_user(userid)
+    if pathname != PAGE_PATH or not access.can_view_employee_roster(user):
         raise PreventUpdate
+    principal = access.can_manage_employees(user)
 
     df = get_roster()
     if df is None or df.empty:
@@ -306,13 +308,14 @@ def render_roster(pathname, refresh, search_name, filter_designation, filter_sta
 
         if bool(row["registered"]):
             account = dbc.Badge("Registered", color="info")
-        elif clean_text(row["code"]) and bool(row["active"]):
+        elif principal and clean_text(row["code"]) and bool(row["active"]):
             account = html.Span([
                 "Registration Code: ",
                 html.Code(clean_text(row["code"]), className="fw-bold")
             ])
         else:
-            account = "-"
+            # Registration codes are credentials; never expose them to read-only roles.
+            account = dbc.Badge("Not Registered", color="warning") if bool(row["active"]) else "-"
 
         birthday = "-"
         if row["birthdate"] is not None:
@@ -340,21 +343,35 @@ def render_roster(pathname, refresh, search_name, filter_designation, filter_sta
             html.Td(status_badge),
             html.Td(account),
             html.Td(classes),
-            html.Td(dbc.Button(
-                "Edit", id={"type": "er_edit_button", "index": employee_id},
-                color="primary", outline=True, size="sm", n_clicks=0
-            ))
+            html.Td(
+                dbc.Button(
+                    "Edit", id={"type": "er_edit_button", "index": employee_id},
+                    color="primary", outline=True, size="sm", n_clicks=0
+                ) if principal else "View only"
+            )
         ]))
 
     return dbc.Table([
         html.Thead(html.Tr([
             html.Th("Employee Name"), html.Th("Designation"),
             html.Th("Contact Number"), html.Th("Birthday"),
-            html.Th("Status"), html.Th("Account / Registration"),
-            html.Th("Active Classes"), html.Th("Actions")
+            html.Th("Status"), html.Th("Account Status"),
+            html.Th("Active Classes"), html.Th("Actions" if principal else "Access")
         ])),
         html.Tbody(rows)
     ], bordered=True, hover=True, responsive=True, striped=True, className="align-middle")
+
+
+@app.callback(
+    Output("er_add_open", "style"),
+    Input("url", "pathname"),
+    State("currentuserid", "data"),
+)
+def employee_add_button_visibility(pathname, userid):
+    user = access.get_user(userid)
+    if pathname != PAGE_PATH or not access.can_manage_employees(user):
+        return {"display": "none"}
+    return {}
 
 
 # =============================================================================
