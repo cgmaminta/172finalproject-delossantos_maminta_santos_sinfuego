@@ -9,7 +9,30 @@
   --bs-body-color: var(--dark-green);
   --bs-card-color: var(--dark-green);
 }
+/* ===== Home page background photo ===== */
+body:has(.hero-title) {
+  background-image:
+    linear-gradient(rgba(247, 244, 213, 0.95), rgba(247, 244, 213, 0.95)),
+    url('/assets/Feeding.webp');
+  background-size: cover;
+  background-position: center;
+  background-repeat: no-repeat;
+  background-attachment: fixed;
+}
+
+/* Hide the photo panel on the right, since the photo is now the background */
+body:has(.hero-title) .hero-panel {
+  display: none;
+}
+
 /* ===== Attendance calendar ===== */
+:root {
+  --present-bg: #2e7d4f;
+  --present-text: #ffffff;
+  --absent-bg: #c94a4a;
+  --absent-text: #ffffff;
+}
+
 .dl-calendar td,
 .dl-calendar th {
   text-align: center;
@@ -31,41 +54,48 @@
 .dl-day-btn:hover {
   text-decoration: underline;
 }
-.dl-present {
-  background-color: var(--midnight-green);
-  color: #fff !important;
+
+/* Present: green cell */
+.dl-calendar td.dl-present {
+  background-color: var(--present-bg) !important;
+  color: var(--present-text) !important;
 }
-.dl-absent {
-  background-color: var(--rosy-brown);
-  color: var(--dark-green) !important;
+.dl-calendar td.dl-present .dl-day-btn {
+  color: var(--present-text);
 }
-.dl-today {
+
+/* Absent: red cell */
+.dl-calendar td.dl-absent {
+  background-color: var(--absent-bg) !important;
+  color: var(--absent-text) !important;
+}
+.dl-calendar td.dl-absent .dl-day-btn {
+  color: var(--absent-text);
+}
+
+/* Today: outline only, so it doesn't hide the status color */
+.dl-calendar td.dl-today {
   box-shadow: inset 0 0 0 2px var(--dark-green);
 }
+
+/* Legend chips match the calendar colors */
 .dl-legend {
   padding: 0.2rem 0.6rem;
   border-radius: 999px;
   font-size: 0.85rem;
   border: 1px solid rgba(10, 51, 35, 0.2);
 }
-/* Override Bootstrap table styling for attendance cells */
-.dl-calendar td.dl-present,
-.dl-calendar td.dl-absent {
-  background-color: var(--midnight-green) !important;
-  box-shadow: none !important;
+.dl-legend.dl-present {
+  background-color: var(--present-bg);
+  color: var(--present-text);
+  border-color: var(--present-bg);
 }
-.dl-calendar td.dl-present .dl-day-btn {
-  color: #fff;
+.dl-legend.dl-absent {
+  background-color: var(--absent-bg);
+  color: var(--absent-text);
+  border-color: var(--absent-bg);
 }
-.dl-calendar td.dl-absent {
-  background-color: var(--rosy-brown) !important;
-}
-.dl-calendar td.dl-absent .dl-day-btn {
-  color: var(--dark-green);
-}
-.dl-calendar td.dl-today {
-  box-shadow: inset 0 0 0 2px var(--dark-green) !important;
-}
+
 .page-header {
   color: var(--moss-green);
   font-family: Helvetica, Arial, sans-serif;
@@ -148,7 +178,7 @@
 body:has(.login-wrap) #page_content {
   margin-left: 0 !important;
 }
-  
+
 /*app-wide design*/
 body {
   background-color: var(--beige);
@@ -381,7 +411,7 @@ body {
   line-height: 1.15;
 }
 .hero-accent {
-  font-style: italic;
+  font-style: normal;
   color: var(--moss-green);
 }
 .hero-intro {
