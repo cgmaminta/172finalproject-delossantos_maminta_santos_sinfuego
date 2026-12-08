@@ -539,7 +539,8 @@ def update_year_controls(selected_year, _year_refresh, userid):
     else:
         reopen_disabled, reopen_hint = False, f"Reopen academic year {latest_ended}"
 
-    return (status, (not principal or ended), end_disabled, hint,
+    can_create_class = access.can_add_class(user)
+    return (status, (not can_create_class or ended), end_disabled, hint,
             reopen_disabled, reopen_hint, quarter_button_style)
 
 
@@ -782,6 +783,7 @@ def reopen_academic_year(open_clicks, confirm_clicks, refresh_value, userid):
         Output("class_section", "value"),
         Output("class_school_year", "value"),
         Output("class_teacher_dropdown", "value"),
+        Output("class_teacher_dropdown", "disabled"),
         Output("class_modal_title", "children"),
         Output("editing_class_id", "data"),
     ],
@@ -843,18 +845,18 @@ def manage_class_profiles(
     section_output = section
     school_year_output = current_year
     teacher_output = teacher_id
+    teacher_dropdown_disabled = False
 
     modal_title = "Create a Class"
     editing_id_output = editing_class_id
 
-    # Only the principal may create, edit, or assign classes.
-    # Teachers can view their own assigned sections only.
+    is_teacher_user = user is not None and user.get("designation") == "teacher"
     is_class_mutation = (
         trigger_id in ("add_class_btn", "class_modal_save_btn")
         or (isinstance(trigger_id, dict) and trigger_id.get("type") == "edit_class")
     )
-    if is_class_mutation and not is_principal_user:
-        alert_text = "Only the principal can create or edit classes."
+    if is_class_mutation and not access.can_add_class(user):
+        alert_text = "Only the Principal or an assigned Teacher can create or edit classes."
         alert_color = "warning"
         alert_open = True
         modal_open = False
@@ -866,7 +868,8 @@ def manage_class_profiles(
         teacher_options = get_teacher_options()
         grade_output = None
         section_output = None
-        teacher_output = None
+        teacher_output = user["employeeid"] if is_teacher_user else None
+        teacher_dropdown_disabled = is_teacher_user
         modal_title = "Create a Class"
         editing_id_output = None
 
@@ -878,17 +881,21 @@ def manage_class_profiles(
     ):
         class_id_to_edit = int(trigger_id["index"])
 
-        df_edit = db.getDataFromDB(
-            """
-            SELECT grade_level, student_section, school_year, employee_id
-            FROM student_class
-            WHERE class_id = %s
-              AND COALESCE(class_delete_ind, FALSE) = FALSE
-              AND (%s IS NULL OR employee_id = %s)
-            """,
-            [class_id_to_edit, employee_scope, employee_scope],
-            ["grade_level", "student_section", "school_year", "employee_id"],
-        )
+        if not access.can_edit_class(user, class_id_to_edit):
+            df_edit = None
+        else:
+            df_edit = db.getDataFromDB(
+                """
+                SELECT grade_level, student_section, school_year, employee_id
+                FROM student_class
+                WHERE class_id = %s
+                  AND COALESCE(class_delete_ind, FALSE) = FALSE
+                  AND (%s IS NULL OR employee_id = %s)
+                """,
+                [class_id_to_edit, user["employeeid"] if is_teacher_user else employee_scope,
+                 user["employeeid"] if is_teacher_user else employee_scope],
+                ["grade_level", "student_section", "school_year", "employee_id"],
+            )
 
         if df_edit is None or df_edit.empty:
             alert_text = "This class could not be found."
@@ -921,6 +928,9 @@ def manage_class_profiles(
             modal_title = "Edit Class"
             modal_open = True
             teacher_options = get_teacher_options()
+            teacher_dropdown_disabled = is_teacher_user
+            if is_teacher_user:
+                teacher_output = user["employeeid"]
 
     # CANCEL
     elif trigger_id == "class_modal_cancel_btn":
@@ -950,6 +960,20 @@ def manage_class_profiles(
 
                 # A section name can only be used once per academic year.
                 # (It is reused every year, so it is NOT unique across years.)
+                target_year = current_year
+                if is_year_ended(target_year):
+                    raise PermissionError("The current academic year is closed to class changes.")
+                if editing_class_id is not None:
+                    df_year = db.getDataFromDB(
+                        "SELECT school_year FROM student_class WHERE class_id = %s",
+                        [editing_class_id], ["school_year"]
+                    )
+                    if df_year is None or df_year.empty:
+                        raise ValueError("The selected class no longer exists.")
+                    target_year = str(df_year.iloc[0]["school_year"])
+                    if is_year_ended(target_year):
+                        raise PermissionError("Classes in an ended academic year are read-only.")
+
                 df_existing = db.getDataFromDB(
                     """
                     SELECT class_id
@@ -962,7 +986,7 @@ def manage_class_profiles(
                     """,
                     [
                         section_value,
-                        current_year,
+                        target_year,
                         editing_class_id,
                         editing_class_id,
                     ],
@@ -979,17 +1003,29 @@ def manage_class_profiles(
                     modal_open = True
 
                 elif editing_class_id is not None:
-                    db.modifyDB(
-                        """
-                        UPDATE student_class
-                        SET grade_level = %s,
-                            student_section = %s,
-                            employee_id = %s
-                        WHERE class_id = %s
-                          AND COALESCE(class_delete_ind, FALSE) = FALSE
-                        """,
-                        [grade_value, section_value, teacher_id, editing_class_id],
-                    )
+                    if not access.can_edit_class(user, editing_class_id):
+                        raise PermissionError("You can edit only your own assigned classes.")
+                    assigned_teacher_id = user["employeeid"] if is_teacher_user else teacher_id
+                    if is_teacher_user:
+                        db.modifyDB(
+                            """
+                            UPDATE student_class
+                            SET grade_level = %s, student_section = %s
+                            WHERE class_id = %s AND employee_id = %s
+                              AND COALESCE(class_delete_ind, FALSE) = FALSE
+                              AND COALESCE(class_archive_ind, FALSE) = FALSE
+                            """,
+                            [grade_value, section_value, editing_class_id, user["employeeid"]],
+                        )
+                    else:
+                        db.modifyDB(
+                            """
+                            UPDATE student_class
+                            SET grade_level = %s, student_section = %s, employee_id = %s
+                            WHERE class_id = %s AND COALESCE(class_delete_ind, FALSE) = FALSE
+                            """,
+                            [grade_value, section_value, assigned_teacher_id, editing_class_id],
+                        )
                     alert_text = "Class updated successfully."
                     alert_open = True
                     modal_open = False
@@ -1003,7 +1039,8 @@ def manage_class_profiles(
                             (grade_level, student_section, school_year, employee_id)
                         VALUES (%s, %s, %s, %s)
                         """,
-                        [grade_value, section_value, current_year, teacher_id],
+                        [grade_value, section_value, current_year,
+                         user["employeeid"] if is_teacher_user else teacher_id],
                     )
                     alert_text = "Class created successfully."
                     alert_open = True
@@ -1080,27 +1117,29 @@ def manage_class_profiles(
                 )
             ]
 
+            can_edit_this_class = access.can_edit_class(user, class_id)
+            if year_is_open and can_edit_this_class:
+                actions.append(
+                    dbc.Button(
+                        "Edit",
+                        id={"type": "edit_class", "index": class_id},
+                        color="info",
+                        outline=True,
+                        size="sm",
+                        className="me-2",
+                        n_clicks=0,
+                    )
+                )
             if year_is_open and is_principal_user:
-                actions.extend(
-                    [
-                        dbc.Button(
-                            "Edit",
-                            id={"type": "edit_class", "index": class_id},
-                            color="info",
-                            outline=True,
-                            size="sm",
-                            className="me-2",
-                            n_clicks=0,
-                        ),
-                        dbc.Button(
-                            "Delete",
-                            id={"type": "delete_class", "index": class_id},
-                            color="danger",
-                            outline=True,
-                            size="sm",
-                            n_clicks=0,
-                        ),
-                    ]
+                actions.append(
+                    dbc.Button(
+                        "Delete",
+                        id={"type": "delete_class", "index": class_id},
+                        color="danger",
+                        outline=True,
+                        size="sm",
+                        n_clicks=0,
+                    )
                 )
 
             body_rows.append(
@@ -1134,6 +1173,7 @@ def manage_class_profiles(
         section_output,
         school_year_output,
         teacher_output,
+        teacher_dropdown_disabled,
         modal_title,
         editing_id_output,
     )
