@@ -1,8 +1,8 @@
-
 import hashlib
+from datetime import date, datetime
 
 import dash_bootstrap_components as dbc
-from dash import dcc, html, callback_context
+from dash import dcc, html, callback_context, no_update
 from dash.dependencies import Input, Output, State
 from dash.exceptions import PreventUpdate
 
@@ -12,6 +12,12 @@ from apps import access
 
 
 PAGE_PATH = "/profile"
+
+NAME_MAX = 70
+ADDRESS_MAX = 255
+USERNAME_MAX = 32
+CONTACT_MIN_DIGITS = 7
+CONTACT_MAX_DIGITS = 15
 
 
 def records(data):
@@ -57,6 +63,36 @@ def field(label, value):
             style={"minHeight": "40px", "overflowWrap": "anywhere"}
         )
     ], className="mb-3")
+
+
+def message(content, ok=False):
+    """Plain inline message. Accepts one sentence or a list of sentences. Empty clears it."""
+    if not content:
+        return ""
+    if isinstance(content, list):
+        body = html.Ul([html.Li(item) for item in content], className="mb-0")
+    else:
+        body = content
+    return html.Div(
+        body,
+        className="fw-semibold small " + ("text-success" if ok else "text-danger"),
+    )
+
+
+def clean_text(value):
+    if value is None:
+        return ""
+    try:
+        if value != value:
+            return ""
+    except (TypeError, ValueError):
+        pass
+    return str(value).strip()
+
+
+def valid_name_text(value):
+    """Letters, spaces, periods, apostrophes, and hyphens only."""
+    return all(ch.isalpha() or ch in " .'-" for ch in value)
 
 
 def get_employee(employee_id):
@@ -109,11 +145,90 @@ def get_employee_id(userid, user=None):
 
 
 def combined_name(first, middle, last):
-    first = (first or "").strip()
-    middle = (middle or "").strip()
-    last = (last or "").strip()
+    first = clean_text(first)
+    middle = clean_text(middle)
+    last = clean_text(last)
     given = " ".join(part for part in [first, middle] if part)
     return f"{last}, {given}" if last and given else (last or given)
+
+
+def name_taken(full_name, exclude_employee_id):
+    """True if another roster row already uses this name (case-insensitive)."""
+    df = db.getDataFromDB(
+        """
+        SELECT employee_id FROM teacher
+        WHERE LOWER(BTRIM(teacher_name)) = LOWER(%s)
+          AND employee_id <> %s
+        """,
+        [full_name, exclude_employee_id], ["employee_id"]
+    )
+    return df is not None and not df.empty
+
+
+def validate_employee_fields(first, middle, last, contact, birthdate, address):
+    """Return (errors, cleaned). Cleaned values are only used when errors is empty."""
+    errors = []
+
+    first_c = clean_text(first)
+    middle_c = clean_text(middle)
+    last_c = clean_text(last)
+
+    for label, value in (("First name", first_c), ("Middle name", middle_c), ("Last name", last_c)):
+        if not value:
+            continue
+        if len(value) > NAME_MAX:
+            errors.append(f"{label} must be {NAME_MAX} characters or fewer.")
+        if not valid_name_text(value):
+            errors.append(
+                f"{label} may only contain letters, spaces, periods, apostrophes, and hyphens."
+            )
+        elif not any(ch.isalpha() for ch in value):
+            errors.append(f"{label} must contain at least one letter.")
+
+    full_name = combined_name(first_c, middle_c, last_c)
+    if first_c and last_c and len(full_name) > NAME_MAX:
+        errors.append(f"The full name must be {NAME_MAX} characters or fewer.")
+
+    contact_c = clean_text(contact)
+    contact_digits = contact_c.replace(" ", "").replace("-", "")
+    if contact_c and (
+        not contact_digits.isdigit()
+        or not CONTACT_MIN_DIGITS <= len(contact_digits) <= CONTACT_MAX_DIGITS
+    ):
+        errors.append(
+            "Contact number must contain only digits (spaces and hyphens are allowed) "
+            f"and be {CONTACT_MIN_DIGITS} to {CONTACT_MAX_DIGITS} digits long."
+        )
+
+    birth_c = clean_text(birthdate)
+    birth_iso = None
+    if birth_c:
+        try:
+            birth_value = date.fromisoformat(birth_c)
+        except ValueError:
+            errors.append("Birthday must be a valid date.")
+        else:
+            if birth_value > date.today():
+                errors.append("Birthday cannot be in the future.")
+            elif birth_value.year < 1900:
+                errors.append("Birthday must be after 1900.")
+            else:
+                birth_iso = birth_value.isoformat()
+
+    address_c = clean_text(address)
+    if len(address_c) > ADDRESS_MAX:
+        errors.append(f"Address must be {ADDRESS_MAX} characters or fewer.")
+
+    cleaned = {
+        "first": first_c,
+        "middle": middle_c or None,
+        "last": last_c,
+        "full_name": full_name,
+        "contact": contact_digits or None,
+        "birthdate": birth_iso,
+        "address": address_c or None,
+    }
+    return errors, cleaned
 
 
 layout = html.Div([
@@ -122,6 +237,7 @@ layout = html.Div([
     html.H2("My Profile", className="fw-bold text-primary"),
     html.P("Your account details and assigned sections.", className="text-muted"),
 
+    # Page-level success message
     html.Div(id="prof_feedback"),
     html.Div(id="prof_info"),
 
@@ -129,6 +245,8 @@ layout = html.Div([
     dbc.Modal([
         dbc.ModalHeader(dbc.ModalTitle("Edit Employee Information")),
         dbc.ModalBody([
+            html.Div(id="prof_emp_msg", className="mb-2"),
+
             dbc.Label("First Name"),
             dbc.Input(id="prof_first", className="mb-2"),
 
@@ -157,21 +275,12 @@ layout = html.Div([
     dbc.Modal([
         dbc.ModalHeader(dbc.ModalTitle("Edit Account Information")),
         dbc.ModalBody([
-            dbc.Alert(
-                id="prof_account_alert",
-                is_open=False,
-                dismissable=True,
-                duration=5000
-            ),
+            html.Div(id="prof_account_msg", className="mb-2"),
 
             dbc.Label("Username"),
             dbc.Input(id="prof_username", className="mb-3"),
 
             html.Hr(),
-            html.P(
-                "Leave the new password fields blank if you only want to update your username.",
-                className="text-muted small"
-            ),
 
             dbc.Label("Current Password"),
             dbc.Input(id="prof_current_password", type="password", className="mb-2"),
@@ -230,7 +339,6 @@ def render_profile(pathname, refresh, userid):
     birthdate = date_value(employee.get("birthdate"))
     if birthdate:
         try:
-            from datetime import datetime
             birthdate = datetime.strptime(birthdate, "%Y-%m-%d").strftime("%B %d, %Y")
         except (TypeError, ValueError):
             pass
@@ -342,6 +450,7 @@ def render_profile(pathname, refresh, userid):
         Output("prof_contact", "value"),
         Output("prof_birthdate", "value"),
         Output("prof_address", "value"),
+        Output("prof_emp_msg", "children"),
     ],
     [
         Input("prof_emp_edit", "n_clicks"),
@@ -357,7 +466,7 @@ def toggle_employee_modal(edit_clicks, cancel_clicks, userid):
     trigger = callback_context.triggered_id
 
     if trigger == "prof_emp_cancel":
-        return False, None, None, None, None, None, None
+        return False, None, None, None, None, None, None, ""
 
     if trigger != "prof_emp_edit" or not edit_clicks:
         raise PreventUpdate
@@ -381,7 +490,8 @@ def toggle_employee_modal(edit_clicks, cancel_clicks, userid):
         employee["last_name"] or "",
         employee["contact_number"] or "",
         date_value(employee["birthdate"]),
-        employee["address"] or ""
+        employee["address"] or "",
+        "",
     )
 
 
@@ -394,6 +504,7 @@ def toggle_employee_modal(edit_clicks, cancel_clicks, userid):
         Output("prof_emp_modal", "is_open"),
         Output("prof_feedback", "children"),
         Output("prof_refresh", "data"),
+        Output("prof_emp_msg", "children", allow_duplicate=True),
     ],
     Input("prof_emp_save", "n_clicks"),
     [
@@ -414,11 +525,23 @@ def save_employee(
     if not clicks:
         raise PreventUpdate
 
-    if not first or not first.strip() or not last or not last.strip():
-        return True, dbc.Alert(
-            "First name and last name are required.",
-            color="danger"
-        ), refresh
+    required = [
+        ("First name", first),
+        ("Middle name", middle),
+        ("Last name", last),
+        ("Contact number", contact),
+        ("Birthday", birthdate),
+        ("Address", address),
+    ]
+    missing = [label for label, value in required if not clean_text(value)]
+    if missing:
+        return True, no_update, no_update, message(
+            "Please fill in all fields. Missing: " + ", ".join(missing) + "."
+        )
+
+    errors, data = validate_employee_fields(first, middle, last, contact, birthdate, address)
+    if errors:
+        return True, no_update, no_update, message(errors)
 
     user = access.get_user(userid)
     if user is None:
@@ -426,12 +549,14 @@ def save_employee(
 
     employee_id = get_employee_id(userid, user)
     if employee_id is None:
-        return True, dbc.Alert(
-            "Your account is not linked to an employee record. Please contact the administrator.",
-            color="danger"
-        ), refresh
+        return True, no_update, no_update, message(
+            "Your account is not linked to an employee record. Please contact the administrator."
+        )
 
-    full_name = combined_name(first, middle, last)
+    if name_taken(data["full_name"], exclude_employee_id=employee_id):
+        return True, no_update, no_update, message(
+            f"{data['full_name']} is already on the roster. Please contact the administrator."
+        )
 
     db.modifyDB(
         """
@@ -446,23 +571,23 @@ def save_employee(
         WHERE employee_id = %s
         """,
         [
-            first.strip(),
-            middle.strip() if middle and middle.strip() else None,
-            last.strip(),
-            full_name,
-            contact.strip() if contact and contact.strip() else None,
-            birthdate or None,
-            address.strip() if address and address.strip() else None,
+            data["first"],
+            data["middle"],
+            data["last"],
+            data["full_name"],
+            data["contact"],
+            data["birthdate"],
+            data["address"],
             employee_id
         ]
     )
 
-    return False, dbc.Alert(
-        "Employee information updated successfully.",
-        color="success",
-        dismissable=True,
-        duration=5000
-    ), (refresh or 0) + 1
+    return (
+        False,
+        message("Employee information updated successfully.", ok=True),
+        (refresh or 0) + 1,
+        "",
+    )
 
 
 # =========================================================
@@ -473,6 +598,7 @@ def save_employee(
     [
         Output("prof_account_modal", "is_open"),
         Output("prof_username", "value"),
+        Output("prof_account_msg", "children"),
     ],
     [
         Input("prof_account_edit", "n_clicks"),
@@ -486,7 +612,7 @@ def toggle_account_modal(edit_clicks, cancel_clicks, userid):
     trigger = callback_context.triggered_id
 
     if trigger == "prof_account_cancel":
-        return False, None
+        return False, None, ""
 
     if trigger != "prof_account_edit" or not edit_clicks:
         raise PreventUpdate
@@ -495,7 +621,7 @@ def toggle_account_modal(edit_clicks, cancel_clicks, userid):
     if user is None:
         raise PreventUpdate
 
-    return True, user["username"]
+    return True, user["username"], ""
 
 
 # =========================================================
@@ -504,11 +630,10 @@ def toggle_account_modal(edit_clicks, cancel_clicks, userid):
 
 @app.callback(
     [
-        Output("prof_account_alert", "children"),
-        Output("prof_account_alert", "color"),
-        Output("prof_account_alert", "is_open"),
+        Output("prof_account_msg", "children"),
         Output("prof_account_modal", "is_open"),
         Output("prof_refresh", "data", allow_duplicate=True),
+        Output("prof_feedback", "children", allow_duplicate=True),
         Output("prof_current_password", "value"),
         Output("prof_new_password", "value"),
         Output("prof_confirm_password", "value"),
@@ -530,71 +655,90 @@ def save_account(
     if not clicks:
         raise PreventUpdate
 
-    if not username or not username.strip():
+    required = [
+        ("Username", username),
+        ("Current password", current_pw),
+        ("New password", new_pw),
+        ("Confirm new password", confirm_pw),
+    ]
+    missing = [label for label, value in required if not clean_text(value)]
+    if missing:
         return (
-            "Username is required.", "danger", True, True,
-            refresh, current_pw, new_pw, confirm_pw
+            message("Please fill in all fields. Missing: " + ", ".join(missing) + "."),
+            True, no_update, no_update, no_update, no_update, no_update,
+        )
+
+    new_username = clean_text(username)
+    username_errors = []
+    if len(new_username) > USERNAME_MAX:
+        username_errors.append(f"Username must be {USERNAME_MAX} characters or fewer.")
+    if any(ch.isspace() for ch in new_username):
+        username_errors.append("Username cannot contain spaces.")
+    if username_errors:
+        return (
+            message(username_errors),
+            True, no_update, no_update, no_update, no_update, no_update,
         )
 
     user = access.get_user(userid)
     if user is None:
         raise PreventUpdate
 
-    changing_password = bool(new_pw or confirm_pw or current_pw)
-
-    if changing_password:
-        if not current_pw or not new_pw or not confirm_pw:
-            return (
-                "Complete all password fields to change your password.",
-                "danger", True, True, refresh, current_pw, new_pw, confirm_pw
-            )
-
-        if new_pw != confirm_pw:
-            return (
-                "New passwords do not match.",
-                "danger", True, True, refresh, current_pw, new_pw, confirm_pw
-            )
-
-        if current_pw == new_pw:
-            return (
-                "New password must be different from the current password.",
-                "danger", True, True, refresh, current_pw, new_pw, confirm_pw
-            )
-
-        current_hash = hashlib.sha256(current_pw.encode("utf-8")).hexdigest()
-        check = db.getDataFromDB(
-            """
-            SELECT user_id FROM users
-            WHERE user_id = %s AND user_password = %s
-            """,
-            [userid, current_hash],
-            ["user_id"]
+    if new_pw != confirm_pw:
+        return (
+            message("New passwords do not match."),
+            True, no_update, no_update, no_update, no_update, no_update,
         )
 
-        if check is None or check.empty:
-            return (
-                "Current password is incorrect.",
-                "danger", True, True, refresh, "", new_pw, confirm_pw
-            )
-
-        new_hash = hashlib.sha256(new_pw.encode("utf-8")).hexdigest()
-
-        db.modifyDB(
-            """
-            UPDATE users
-            SET user_name = %s, user_password = %s
-            WHERE user_id = %s
-            """,
-            [username.strip(), new_hash, userid]
+    if current_pw == new_pw:
+        return (
+            message("New password must be different from the current password."),
+            True, no_update, no_update, no_update, no_update, no_update,
         )
 
-    else:
-        db.modifyDB(
-            "UPDATE users SET user_name = %s WHERE user_id = %s",
-            [username.strip(), userid]
+    current_hash = hashlib.sha256(current_pw.encode("utf-8")).hexdigest()
+    check = db.getDataFromDB(
+        """
+        SELECT user_id FROM users
+        WHERE user_id = %s AND user_password = %s
+        """,
+        [userid, current_hash],
+        ["user_id"]
+    )
+    if check is None or check.empty:
+        return (
+            message("Current password is incorrect."),
+            True, no_update, no_update, "", new_pw, confirm_pw,
         )
+
+    taken = db.getDataFromDB(
+        """
+        SELECT user_id FROM users
+        WHERE user_name = %s AND user_id <> %s
+        """,
+        [new_username, userid],
+        ["user_id"]
+    )
+    if taken is not None and not taken.empty:
+        return (
+            message("That username is already taken. Please choose another."),
+            True, no_update, no_update, no_update, no_update, no_update,
+        )
+
+    new_hash = hashlib.sha256(new_pw.encode("utf-8")).hexdigest()
+    db.modifyDB(
+        """
+        UPDATE users
+        SET user_name = %s, user_password = %s
+        WHERE user_id = %s
+        """,
+        [new_username, new_hash, userid]
+    )
 
     return (
-        "Account information updated successfully.",
-        "success", True, False, (refresh or 0) + 1, "", "", ""
+        "",
+        False,
+        (refresh or 0) + 1,
+        message("Account information updated successfully.", ok=True),
+        "", "", "",
     )
