@@ -279,13 +279,12 @@ def render_profile(pathname, refresh, userid):
     if role == "teacher":
         classes = db.getDataFromDB(
             """
-            SELECT pc.grade_level, sc.student_section
+            SELECT sc.grade_level, sc.student_section
             FROM student_class sc
-            JOIN program_cycle pc ON pc.cycle_id = sc.cycle_id
             WHERE sc.employee_id = %s
               AND COALESCE(sc.class_delete_ind, FALSE) = FALSE
               AND COALESCE(sc.class_archive_ind, FALSE) = FALSE
-            ORDER BY pc.grade_level, sc.student_section
+            ORDER BY sc.grade_level, sc.student_section
             """,
             [employee_id],
             ["grade_level", "student_section"]
