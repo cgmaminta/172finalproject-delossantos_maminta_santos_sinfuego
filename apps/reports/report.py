@@ -1,24 +1,845 @@
-from datetime import date
-import pandas as pd
+"""Reports module.  Save as  apps/reports/report.py
+
+Five reports for the School Feeding Program:
+  1. Active / Inactive Beneficiaries
+  2. High-Priority Beneficiaries
+  3. Progress Report (weight, BMI, Z-score)
+  4. Daily Feeding Attendance
+  5. Absenteeism Report
+
+Every report has the same filters (school year, quarter, grade level), a
+"summary by year level" table, a detail table and a CSV export.
+"""
+import datetime
+
 import dash_bootstrap_components as dbc
-from dash import dcc, html, callback_context, no_update
+import pandas as pd
+import plotly.graph_objects as go
+from dash import dcc, html
 from dash.dependencies import Input, Output, State
 from dash.exceptions import PreventUpdate
 
 from app import app
 from apps import dbconnect as db
-from apps.class_profiles.class_profiles_management import get_triggered_component
+from apps.academic_year import (
+    QUARTERS,
+    cycle_label,
+    get_current_school_year,
+    get_school_year_options,
+    is_year_ended,
+)
+from apps.school_health_records.student_health_records import (
+    classify_percentile,
+    numeric,
+)
 
-PAGE_PATH = "/reports/report"
-#PROFILE_PATH = "/daily_log/daily_log_management_profile"
-# QUARTERS = ["1st Quarter", "2nd Quarter", "3rd Quarter", "4th Quarter"]
+PATH = "/reports/report"
+MAX_ROWS_SHOWN = 500          # the screen shows this many rows; the CSV has all of them
 
+# ---------------------------------------------------------------------------
+# Rules you can tune
+# ---------------------------------------------------------------------------
+# Progress report: the WHO "normal" band is P15 to P85, i.e. |Z| <= 1.036.
+# A student counts as Improving / Declining when the distance from that band
+# changes by at least Z_CHANGE; anything smaller is Stable.
+NORMAL_Z = 1.036
+Z_CHANGE = 0.25
+DEFAULT_MIN_ABSENCES = 5
+DEFAULT_MIN_RATE = 80
+
+TABS = [
+    ("enrol", "Active / Inactive"),
+    ("priority", "High-Priority"),
+    ("progress", "Progress"),
+    ("feeding", "Daily Feeding Attendance"),
+    ("absent", "Absenteeism"),
+]
+
+BADGE_COLORS = {
+    "Active": "success", "Inactive": "secondary", "Completed": "primary",
+    "High": "danger", "Medium": "warning", "Low": "success",
+    "Not assessed": "secondary",
+    "Improving": "success", "Stable": "secondary", "Declining": "danger",
+    "Insufficient data": "light",
+    "Received meal": "success", "Absent": "danger", "Not recorded": "secondary",
+    "Follow up": "danger", "OK": "success", "No records": "secondary",
+}
+
+CHART_COLORS = {
+    "Active": "#198754", "Inactive": "#6c757d", "Completed": "#0d6efd",
+    "High": "#dc3545", "Other assessed": "#9ec5a8", "Not assessed": "#ced4da",
+    "Improving": "#198754", "Stable": "#6c757d", "Declining": "#dc3545",
+    "Insufficient data": "#ced4da",
+    "Received meal": "#198754", "Absent": "#dc3545",
+}
+
+
+def style_fig(fig, title, height=300):
+    fig.update_layout(
+        title=dict(text=title, font=dict(size=14)), height=height,
+        margin=dict(l=10, r=10, t=40, b=10),
+        paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
+        legend=dict(orientation="h", y=-0.2),
+    )
+    fig.update_yaxes(gridcolor="#e9ecef")
+    fig.update_xaxes(showgrid=False)
+    return fig
+
+
+def stacked_by_grade(summary, cols, title):
+    """Stacked bar per year level. The summary's last row is the total, so it is skipped."""
+    data = summary.iloc[:-1]
+    fig = go.Figure([
+        go.Bar(name=c, x=data["Year Level"], y=data[c], marker_color=CHART_COLORS[c])
+        for c in cols
+    ])
+    fig.update_layout(barmode="stack")
+    return style_fig(fig, title)
+
+
+# ---------------------------------------------------------------------------
+# Small helpers
+# ---------------------------------------------------------------------------
+def clean_text(value):
+    if value is None:
+        return None
+    try:
+        if pd.isna(value):
+            return None
+    except (TypeError, ValueError):
+        pass
+    value = str(value).strip()
+    return value or None
+
+
+def full_name(last, first, middle=None):
+    name = f"{clean_text(last) or ''}, {clean_text(first) or ''}".strip(", ")
+    middle = clean_text(middle)
+    return f"{name} {middle}" if middle else name
+
+
+def year_range(school_year):
+    """Default period for a school year '2026-2027': June 1 to March 31."""
+    try:
+        start_year, end_year = (int(part) for part in str(school_year).split("-"))
+    except (ValueError, AttributeError):
+        today = datetime.date.today()
+        return today.replace(month=1, day=1), today
+    return datetime.date(start_year, 6, 1), datetime.date(end_year, 3, 31)
+
+
+def parse_date(value, fallback):
+    try:
+        return datetime.date.fromisoformat(str(value)[:10])
+    except (TypeError, ValueError):
+        return fallback
+
+
+def pct(numerator, denominator):
+    return (numerator / denominator * 100) if denominator else None
+
+
+def fmt_pct(value):
+    return "—" if value is None or pd.isna(value) else f"{value:.1f}%"
+
+
+def fmt_num(value, places=2):
+    return None if value is None or pd.isna(value) else round(float(value), places)
+
+
+def fmt_signed(value):
+    return "—" if value is None or pd.isna(value) else f"{value:+.2f}"
+
+
+def grade_label(grade):
+    return f"Grade {int(grade)}"
+
+
+def add_total(summary, label_col, sum_cols, label="All grades"):
+    total = {label_col: label}
+    for col in sum_cols:
+        total[col] = summary[col].sum()
+    return pd.concat([summary, pd.DataFrame([total])], ignore_index=True)
+
+
+def rate_column(summary, present_col, absent_col, out_col="Attendance Rate"):
+    denom = summary[present_col] + summary[absent_col]
+    rate = (summary[present_col] / denom * 100).where(denom > 0)
+    summary[out_col] = rate.map(fmt_pct)
+    return summary
+
+
+# ---------------------------------------------------------------------------
+# Shared SQL
+# ---------------------------------------------------------------------------
+BASE_FROM = """
+    FROM program_enrolment pe
+    JOIN student s ON s.student_lrn = pe.student_lrn
+         AND COALESCE(s.student_delete_ind, FALSE) = FALSE
+    JOIN student_class sc ON sc.class_id = pe.class_id
+         AND COALESCE(sc.class_delete_ind, FALSE) = FALSE
+    JOIN program_cycle pc ON pc.cycle_id = sc.cycle_id
+    LEFT JOIN teacher t ON t.employee_id = sc.employee_id
+"""
+NAME_COLS = """s.student_lrn, s.student_last_name, s.student_first_name,
+    s.student_middle_name, sc.grade_level, sc.student_section, t.teacher_name"""
+NAME_GROUP = NAME_COLS
+NAMES = ["lrn", "last", "first", "middle", "grade", "section", "teacher"]
+ORDER_STUDENTS = """ORDER BY sc.grade_level, sc.student_section,
+    LOWER(BTRIM(s.student_last_name)), LOWER(BTRIM(s.student_first_name))"""
+ACTIVE = "COALESCE(pe.enrolment_status, TRUE) = TRUE"
+
+
+def scope(f):
+    """WHERE fragment + params for school year / quarter / grade level."""
+    if f["quarter"]:
+        clauses = ["LOWER(BTRIM(pc.semester)) = LOWER(BTRIM(%s))"]
+        params = [cycle_label(f["year"], f["quarter"])]
+    else:
+        clauses = ["pc.semester LIKE %s"]
+        params = [f"{f['year']} - %"]
+    if f["grade"]:
+        clauses.append("sc.grade_level = %s")
+        params.append(int(f["grade"]))
+    return " AND ".join(clauses), params
+
+
+def add_identity(df):
+    df["grade"] = pd.to_numeric(df["grade"], errors="coerce").astype(int)
+    df["Student"] = [full_name(a, b, c) for a, b, c in zip(df["last"], df["first"], df["middle"])]
+    df["Class"] = [f"Grade {g} - {clean_text(s) or ''}" for g, s in zip(df["grade"], df["section"])]
+    df["Teacher"] = df["teacher"].map(lambda v: clean_text(v) or "No teacher assigned")
+    df["LRN"] = df["lrn"].astype(int).astype(str)
+    return df
+
+
+# ---------------------------------------------------------------------------
+# REPORT 1: Active / Inactive beneficiaries
+# ---------------------------------------------------------------------------
+STATUSES = ["Active", "Inactive", "Completed"]
+
+
+def report_enrolment(f):
+    where, params = scope(f)
+    df = db.getDataFromDB(
+        f"""SELECT pe.enrolment_id, {NAME_COLS},
+                   COALESCE(pe.enrolment_status, TRUE) AS active
+            {BASE_FROM}
+            WHERE {where}
+            {ORDER_STUDENTS}""",
+        params, ["enrolment_id"] + NAMES + ["active"],
+    )
+    if df is None or df.empty:
+        return None
+
+    df = add_identity(df)
+    ended = is_year_ended(f["year"])
+    df["Status"] = df["active"].map(
+        lambda a: "Inactive" if not bool(a) else ("Completed" if ended else "Active")
+    )
+
+    counts = df.groupby(["grade", "Status"]).size().unstack(fill_value=0)
+    counts.columns.name = None
+    for status in STATUSES:
+        if status not in counts.columns:
+            counts[status] = 0
+    counts = counts[STATUSES]
+    counts["Total"] = counts.sum(axis=1)
+    summary = counts.reset_index()
+    summary.insert(0, "Year Level", summary["grade"].map(grade_label))
+    summary = summary.drop(columns="grade")
+    summary = add_total(summary, "Year Level", STATUSES + ["Total"])
+
+    total = len(df)
+    stats = [
+        ("Registered", total, "primary"),
+        ("Active", int((df["Status"] == "Active").sum()), "success"),
+        ("Inactive", int((df["Status"] == "Inactive").sum()), "secondary"),
+        ("Completed", int((df["Status"] == "Completed").sum()), "info"),
+    ]
+    detail = df[["LRN", "Student", "Class", "Teacher", "Status"]]
+    return {"detail": detail, "summary": summary, "stats": stats,
+            "figure": stacked_by_grade(summary, STATUSES, "Beneficiaries by year level"),
+            "title": "Beneficiaries", "badges": ["Status"], "note": None}
+
+
+# ---------------------------------------------------------------------------
+# REPORT 2: High-priority beneficiaries
+# ---------------------------------------------------------------------------
+def latest_assessments(f):
+    """Active students with their most recent health record (if any)."""
+    where, params = scope(f)
+    df = db.getDataFromDB(
+        f"""SELECT pe.enrolment_id, {NAME_COLS},
+                   hr.record_date, hr.height, hr.weight, hr.bmi, hr.z_score,
+                   hr.nutritional_status, hr.allergy, hr.dietary_restrictions
+            {BASE_FROM}
+            LEFT JOIN LATERAL (
+                SELECT h.record_date, h.height, h.weight, h.bmi, h.z_score,
+                       h.nutritional_status, h.allergy, h.dietary_restrictions
+                FROM health_record h
+                WHERE h.student_lrn = s.student_lrn
+                ORDER BY h.record_date DESC NULLS LAST, h.record_id DESC
+                LIMIT 1
+            ) hr ON TRUE
+            WHERE {where} AND {ACTIVE}
+            {ORDER_STUDENTS}""",
+        params,
+        ["enrolment_id"] + NAMES + ["record_date", "height", "weight", "bmi", "z_score",
+                                    "nutritional", "allergy", "dietary"],
+    )
+    return df
+
+
+def report_priority(f):
+    df = latest_assessments(f)
+    if df is None or df.empty:
+        return None
+
+    df = add_identity(df)
+    df["z"] = df["z_score"].map(numeric)
+    classified = df["z"].map(classify_percentile)
+    df["category"] = [c[0] for c in classified]
+    df["priority"] = [c[1] for c in classified]
+    df["percentile"] = [c[2] for c in classified]
+    df["Priority"] = df["priority"].fillna("Not assessed")
+
+    # Summary by year level (all active students, not only the high-priority ones)
+    summary = df.groupby("grade").agg(
+        Students=("enrolment_id", "count"),
+        High=("Priority", lambda s: int((s == "High").sum())),
+        **{"Not assessed": ("Priority", lambda s: int((s == "Not assessed").sum()))},
+    ).reset_index()
+    summary.insert(0, "Year Level", summary["grade"].map(grade_label))
+    summary = summary.drop(columns="grade")
+    summary = add_total(summary, "Year Level", ["Students", "High", "Not assessed"])
+    summary["Assessed"] = summary["Students"] - summary["Not assessed"]
+    summary["% High"] = (summary["High"] / summary["Assessed"] * 100).where(summary["Assessed"] > 0).map(fmt_pct)
+    chart_df = summary.copy()
+    chart_df["Other assessed"] = chart_df["Assessed"] - chart_df["High"]
+    figure = stacked_by_grade(chart_df, ["High", "Other assessed", "Not assessed"],
+                              "Assessment status by year level")
+    summary = summary[["Year Level", "Students", "Assessed", "High", "% High", "Not assessed"]]
+
+    flagged = df[df["Priority"] == "High"].sort_values("z", na_position="last").copy()
+    flagged["Nutritional Status"] = flagged["category"]
+    flagged["Z-score"] = flagged["z"].map(fmt_num)
+    flagged["Percentile"] = flagged["percentile"].map(fmt_num)
+    flagged["BMI"] = pd.to_numeric(flagged["bmi"], errors="coerce").map(fmt_num)
+    flagged["Last Assessed"] = pd.to_datetime(flagged["record_date"], errors="coerce").dt.strftime("%Y-%m-%d")
+    flagged["Allergy"] = flagged["allergy"].map(lambda v: clean_text(v) or "—")
+    flagged["Dietary Restrictions"] = flagged["dietary"].map(lambda v: clean_text(v) or "—")
+
+    detail = flagged[["LRN", "Student", "Class", "Nutritional Status", "Z-score",
+                      "Percentile", "BMI", "Last Assessed", "Allergy", "Dietary Restrictions"]]
+    stats = [
+        ("Active students", len(df), "primary"),
+        ("Assessed", int(summary["Assessed"].iloc[-1]), "info"),
+        ("High priority", int((df["Priority"] == "High").sum()), "danger"),
+        ("Not assessed", int((df["Priority"] == "Not assessed").sum()), "secondary"),
+    ]
+    note = "High = below the 5th percentile (Underweight / CED), from each student's latest assessment. Lowest Z-score first."
+    return {"detail": detail, "summary": summary, "stats": stats, "figure": figure,
+            "title": "High-priority students", "badges": [], "note": note}
+
+
+# ---------------------------------------------------------------------------
+# REPORT 3: Progress (weight, BMI, Z-score)
+# ---------------------------------------------------------------------------
+def distance_from_normal(z):
+    return max(0.0, abs(z) - NORMAL_Z)
+
+
+def trend_of(first_z, last_z):
+    if first_z is None or last_z is None:
+        return "Insufficient data"
+    d_first, d_last = distance_from_normal(first_z), distance_from_normal(last_z)
+    if d_first > 0 and d_last == 0:
+        return "Improving"            # moved back into the normal band
+    toward = d_first - d_last         # positive = moving toward the normal band
+    if toward >= Z_CHANGE:
+        return "Improving"
+    if toward <= -Z_CHANGE:
+        return "Declining"
+    return "Stable"
+
+
+def report_progress(f):
+    where, params = scope(f)
+    df = db.getDataFromDB(
+        f"""SELECT pe.enrolment_id, {NAME_COLS},
+                   hr.record_id, hr.record_date, hr.weight, hr.bmi, hr.z_score
+            {BASE_FROM}
+            LEFT JOIN health_record hr
+                   ON hr.student_lrn = s.student_lrn
+                  AND hr.record_date::date BETWEEN %s AND %s
+            WHERE {where} AND {ACTIVE}
+            {ORDER_STUDENTS}""",
+        [f["start"], f["end"]] + params,
+        ["enrolment_id"] + NAMES + ["record_id", "record_date", "weight", "bmi", "z_score"],
+    )
+    if df is None or df.empty:
+        return None
+
+    df = add_identity(df)
+    for col in ("weight", "bmi", "z_score"):
+        df[col] = pd.to_numeric(df[col], errors="coerce")
+    df["record_date"] = pd.to_datetime(df["record_date"], errors="coerce")
+
+    rows = []
+    for _, g in df.groupby("enrolment_id", sort=False):
+        who = g.iloc[0]
+        recs = g.dropna(subset=["record_id"]).sort_values(["record_date", "record_id"])
+        row = {"grade": who["grade"], "LRN": who["LRN"], "Student": who["Student"],
+               "Class": who["Class"], "Trend": "Insufficient data", "z_delta": None}
+        if len(recs) >= 2:
+            a, b = recs.iloc[0], recs.iloc[-1]
+            za = None if pd.isna(a["z_score"]) else float(a["z_score"])
+            zb = None if pd.isna(b["z_score"]) else float(b["z_score"])
+            row.update({
+                "Weight Change": fmt_signed(b["weight"] - a["weight"]),
+                "BMI Change": fmt_signed(b["bmi"] - a["bmi"]),
+                "Z Change": fmt_signed(None if za is None or zb is None else zb - za),
+                "z_delta": None if za is None or zb is None else zb - za,
+                "Trend": trend_of(za, zb),
+            })
+        rows.append(row)
+
+    out = pd.DataFrame(rows)
+    # If nobody has 2+ assessments in the period, these columns were never created.
+    for col in ["Weight Change", "BMI Change", "Z Change", "z_delta"]:
+        if col not in out.columns:
+            out[col] = None
+    out["z_delta"] = pd.to_numeric(out["z_delta"], errors="coerce")
+    order = {"Declining": 0, "Stable": 1, "Improving": 2, "Insufficient data": 3}
+    out = out.sort_values(["Trend"], key=lambda s: s.map(order), kind="stable")
+
+    trends = ["Improving", "Stable", "Declining", "Insufficient data"]
+    counts = out.groupby(["grade", "Trend"]).size().unstack(fill_value=0)
+    counts.columns.name = None
+    for t in trends:
+        if t not in counts.columns:
+            counts[t] = 0
+    counts = counts[trends]
+    counts["Total"] = counts.sum(axis=1)
+    summary = counts.reset_index()
+    avg_z = out.groupby("grade")["z_delta"].mean()
+    summary["Avg Z Change"] = summary["grade"].map(avg_z).map(fmt_signed)
+    summary.insert(0, "Year Level", summary["grade"].map(grade_label))
+    summary = summary.drop(columns="grade")
+    summary = add_total(summary, "Year Level", trends + ["Total"])
+    summary.loc[summary.index[-1], "Avg Z Change"] = fmt_signed(out["z_delta"].mean())
+
+    detail = out[["LRN", "Student", "Class", "Weight Change", "BMI Change", "Z Change", "Trend"]] \
+        .rename(columns={"Weight Change": "Weight Change (kg)", "Z Change": "Z-score Change"}) \
+        .fillna("—")
+    stats = [(t, int((out["Trend"] == t).sum()), c) for t, c in
+             [("Improving", "success"), ("Stable", "secondary"),
+              ("Declining", "danger"), ("Insufficient data", "warning")]]
+    note = (f"First vs. latest assessment between {f['start']} and {f['end']}; at least 2 are needed. "
+            f"Trend uses the Z-score's distance from the normal band (P15 to P85); "
+            f"a change of {Z_CHANGE} or more counts as a real shift.")
+    return {"detail": detail, "summary": summary, "stats": stats,
+            "figure": stacked_by_grade(summary, trends, "Progress by year level"),
+            "title": "Student progress", "badges": ["Trend"], "note": note}
+
+
+# ---------------------------------------------------------------------------
+# REPORT 4: Daily feeding attendance
+# ---------------------------------------------------------------------------
+def report_feeding(f):
+    where, params = scope(f)
+    df = db.getDataFromDB(
+        f"""SELECT dl.log_date::date AS log_date, pe.enrolment_id, {NAME_COLS},
+                   dl.attendance_status, meals.meal_list
+            FROM daily_log dl
+            JOIN program_enrolment pe ON pe.enrolment_id = dl.enrolment_id
+            JOIN student s ON s.student_lrn = pe.student_lrn
+                 AND COALESCE(s.student_delete_ind, FALSE) = FALSE
+            JOIN student_class sc ON sc.class_id = pe.class_id
+                 AND COALESCE(sc.class_delete_ind, FALSE) = FALSE
+            JOIN program_cycle pc ON pc.cycle_id = sc.cycle_id
+            LEFT JOIN teacher t ON t.employee_id = sc.employee_id
+            LEFT JOIN LATERAL (
+                SELECT string_agg(mpd.meal_category || ': ' || m.meal_name, '; '
+                       ORDER BY CASE mpd.meal_category
+                                    WHEN 'Vegetables' THEN 1
+                                    WHEN 'Meat & Protein' THEN 2
+                                    WHEN 'Soup' THEN 3
+                                    WHEN 'Fruits / Dessert' THEN 4
+                                    ELSE 5 END) AS meal_list
+                FROM meal_plan mp
+                JOIN meal_plan_details mpd ON mpd.plan_id = mp.plan_id
+                JOIN meal m ON m.meal_id = mpd.meal_id
+                WHERE mp.plan_delete_ind = FALSE
+                  AND mp.effective_date::date = dl.log_date::date
+            ) meals ON TRUE
+            WHERE {where}
+              AND dl.log_date::date BETWEEN %s AND %s
+            ORDER BY dl.log_date DESC, sc.grade_level, sc.student_section,
+                     LOWER(BTRIM(s.student_last_name)), LOWER(BTRIM(s.student_first_name))""",
+        params + [f["start"], f["end"]],
+        ["log_date", "enrolment_id"] + NAMES + ["status", "meals"],
+    )
+    if df is None or df.empty:
+        return None
+
+    df = add_identity(df)
+    df["Status"] = df["status"].map(
+        lambda v: "Not recorded" if v is None or pd.isna(v) else ("Received meal" if v else "Absent"))
+    df["Date"] = pd.to_datetime(df["log_date"]).dt.strftime("%Y-%m-%d")
+    df["Meal Served"] = df["meals"].map(lambda v: clean_text(v) or "No meal plan")
+    df["Teacher on Duty"] = df["Teacher"]
+
+    summary = df.groupby("grade").agg(
+        Received=("Status", lambda s: int((s == "Received meal").sum())),
+        Absent=("Status", lambda s: int((s == "Absent").sum())),
+        Days=("Date", "nunique"),
+    ).reset_index()
+    summary.insert(0, "Year Level", summary["grade"].map(grade_label))
+    summary = summary.drop(columns="grade")
+    summary = add_total(summary, "Year Level", ["Received", "Absent"])
+    summary.loc[summary.index[-1], "Days"] = df["Date"].nunique()
+    summary["Days"] = summary["Days"].astype(int)
+    summary = rate_column(summary, "Received", "Absent")
+    summary = summary.rename(columns={"Days": "Feeding Days", "Received": "Meals Received"})
+
+    received = int((df["Status"] == "Received meal").sum())
+    absent = int((df["Status"] == "Absent").sum())
+    stats = [
+        ("Feeding days", int(df["Date"].nunique()), "primary"),
+        ("Meals received", received, "success"),
+        ("Absent", absent, "danger"),
+        ("Attendance rate", fmt_pct(pct(received, received + absent)), "info"),
+    ]
+    detail = df[["Date", "LRN", "Student", "Class", "Status", "Meal Served", "Teacher on Duty"]]
+
+    daily = df.groupby(["Date", "Status"]).size().unstack(fill_value=0).sort_index()
+    fig = go.Figure()
+    for status in ("Received meal", "Absent"):
+        if status in daily.columns:
+            fig.add_bar(name=status, x=daily.index, y=daily[status], marker_color=CHART_COLORS[status])
+    fig.update_layout(barmode="stack")
+    fig = style_fig(fig, "Students per feeding day")
+    return {"detail": detail, "summary": summary, "stats": stats, "figure": fig,
+            "title": "Feeding log", "badges": ["Status"],
+            "note": "Teacher on duty = class teacher."}
+
+
+# ---------------------------------------------------------------------------
+# REPORT 5: Absenteeism
+# ---------------------------------------------------------------------------
+def report_absent(f):
+    where, params = scope(f)
+    df = db.getDataFromDB(
+        f"""SELECT pe.enrolment_id, {NAME_COLS},
+                   COUNT(dl.log_id) FILTER (WHERE dl.attendance_status = TRUE)  AS present,
+                   COUNT(dl.log_id) FILTER (WHERE dl.attendance_status = FALSE) AS absent
+            {BASE_FROM}
+            LEFT JOIN daily_log dl
+                   ON dl.enrolment_id = pe.enrolment_id
+                  AND dl.log_date::date BETWEEN %s AND %s
+            WHERE {where} AND {ACTIVE}
+            GROUP BY pe.enrolment_id, {NAME_GROUP}
+            {ORDER_STUDENTS}""",
+        [f["start"], f["end"]] + params,
+        ["enrolment_id"] + NAMES + ["present", "absent"],
+    )
+    if df is None or df.empty:
+        return None
+
+    df = add_identity(df)
+    df["present"] = df["present"].astype(int)
+    df["absent"] = df["absent"].astype(int)
+    df["marked"] = df["present"] + df["absent"]
+    df["rate"] = (df["present"] / df["marked"] * 100).where(df["marked"] > 0)
+
+    min_abs = f["min_absences"]
+    min_rate = f["min_rate"]
+    flagged = (df["absent"] >= min_abs) | (df["rate"] < min_rate)
+    df["Flag"] = ["Follow up" if fl else ("No records" if m == 0 else "OK")
+                  for fl, m in zip(flagged, df["marked"])]
+
+    summary = df.groupby("grade").agg(
+        Students=("enrolment_id", "count"),
+        Present=("present", "sum"),
+        Absent=("absent", "sum"),
+        Flagged=("Flag", lambda s: int((s == "Follow up").sum())),
+    ).reset_index()
+    summary.insert(0, "Year Level", summary["grade"].map(grade_label))
+    summary = summary.drop(columns="grade")
+    summary = add_total(summary, "Year Level", ["Students", "Present", "Absent", "Flagged"])
+    grades = summary.iloc[:-1]
+    grade_rate = (grades["Present"] / (grades["Present"] + grades["Absent"]) * 100)
+    fig = go.Figure(go.Bar(x=grades["Year Level"], y=grade_rate, marker_color="#198754",
+                           text=grade_rate.map(lambda v: "" if pd.isna(v) else f"{v:.1f}%"),
+                           textposition="outside"))
+    fig.add_hline(y=min_rate, line_dash="dash", line_color="#dc3545",
+                  annotation_text=f"{min_rate:g}% flag line", annotation_position="bottom right")
+    fig.update_yaxes(range=[0, 110], title="Attendance rate (%)")
+    fig = style_fig(fig, "Attendance rate by year level")
+    summary = rate_column(summary, "Present", "Absent")
+    summary = summary[["Year Level", "Students", "Present", "Absent", "Attendance Rate", "Flagged"]]
+
+    shown = df[df["Flag"] == "Follow up"] if f["flagged_only"] else df
+    shown = shown.assign(_flag_rank=(shown["Flag"] != "Follow up").astype(int)) \
+                 .sort_values(["_flag_rank", "rate", "absent"], ascending=[True, True, False],
+                              na_position="last")
+    shown["Present"] = shown["present"]
+    shown["Absent"] = shown["absent"]
+    shown["Sessions Recorded"] = shown["marked"]
+    shown["Attendance Rate"] = shown["rate"].map(fmt_pct)
+
+    detail = shown[["LRN", "Student", "Class", "Teacher", "Present", "Absent",
+                    "Sessions Recorded", "Attendance Rate", "Flag"]]
+    total_present, total_absent = int(df["present"].sum()), int(df["absent"].sum())
+    stats = [
+        ("Students", len(df), "primary"),
+        ("Overall attendance", fmt_pct(pct(total_present, total_present + total_absent)), "success"),
+        ("Total absences", total_absent, "danger"),
+        ("Flagged", int((df["Flag"] == "Follow up").sum()), "warning"),
+    ]
+    note = f"Flagged: {min_abs}+ absences or attendance below {min_rate:g}%."
+    return {"detail": detail, "summary": summary, "stats": stats, "figure": fig,
+            "title": "Student attendance", "badges": ["Flag"], "note": note}
+
+
+BUILDERS = {
+    "enrol": report_enrolment,
+    "priority": report_priority,
+    "progress": report_progress,
+    "feeding": report_feeding,
+    "absent": report_absent,
+}
+
+
+# ---------------------------------------------------------------------------
+# Rendering
+# ---------------------------------------------------------------------------
+def stat_strip(stats):
+    cells = []
+    for i, (label, value, color) in enumerate(stats):
+        cells.append(html.Div(
+            [html.Div(str(value), className=f"fs-4 fw-bold text-{color} lh-1"),
+             html.Div(label, className="small text-muted text-uppercase mt-1")],
+            className="px-3 text-center" + ("" if i == 0 else " border-start"),
+        ))
+    return html.Div(cells, className="d-inline-flex align-items-center bg-white rounded-3 shadow-sm border py-2 px-1")
+
+
+def render_table(df, badge_cols=(), limit=None):
+    shown = df if limit is None else df.head(limit)
+    header = html.Thead(html.Tr([html.Th(c) for c in shown.columns]))
+    rows = []
+    for values in shown.itertuples(index=False):
+        cells = []
+        for col, value in zip(shown.columns, values):
+            if value is None or (not isinstance(value, str) and pd.isna(value)):
+                value = "—"
+            if col in badge_cols and value in BADGE_COLORS:
+                color = BADGE_COLORS[value]
+                text_color = "dark" if color in ("warning", "light") else None
+                cells.append(html.Td(dbc.Badge(value, color=color, text_color=text_color)))
+            else:
+                text = str(value)
+                cells.append(html.Td(text, className="text-nowrap" if len(text) <= 30 else None))
+        rows.append(html.Tr(cells))
+    return dbc.Table([header, html.Tbody(rows)], hover=True, responsive=True,
+                     size="sm", className="align-middle mb-0")
+
+
+def render_result(result):
+    detail = result["detail"]
+    total_rows = len(detail)
+    if total_rows == 0:
+        detail_body = dbc.Alert("No students match this report.", color="light", className="mb-0")
+    else:
+        detail_body = render_table(detail, result["badges"], limit=MAX_ROWS_SHOWN)
+
+    detail_header = [html.H5(f"{result['title']} ({total_rows})", className="fw-bold mb-1")]
+    if result.get("note"):
+        detail_header.append(html.Div(result["note"], className="text-muted small mb-2"))
+    if total_rows > MAX_ROWS_SHOWN:
+        detail_header.append(html.Div(
+            f"Showing the first {MAX_ROWS_SHOWN} of {total_rows} rows. Export CSV for all of them.",
+            className="text-muted small mb-2"))
+
+    return html.Div([
+        stat_strip(result["stats"]),
+        dbc.Card(dbc.CardBody(dbc.Row([
+            dbc.Col(dcc.Graph(figure=result["figure"], config={"displayModeBar": False}), lg=7),
+            dbc.Col([html.H6("By year level", className="fw-bold"),
+                     render_table(result["summary"])], lg=5),
+        ], className="g-3 align-items-center")), className="app-card my-3"),
+        dbc.Card(dbc.CardBody([*detail_header, detail_body]), className="app-card"),
+    ])
+
+
+# ---------------------------------------------------------------------------
+# Layout
+# ---------------------------------------------------------------------------
 layout = html.Div([
-    dcc.Store(id="pem_refresh", data=0),
+    dcc.Download(id="rp_download"),
 
-    html.H2("Reports (WIP!!)", 
-            className="fw-bold text-primary"),
+    html.Div(
+        html.H2("Reports", className="fw-bold mb-1",
+                style={"color": "#073F39", "fontSize": "2rem"}),
+        className="mb-3",
+    ),
 
-    html.P("View health reports.",
-           className="text-muted"),
+    dbc.Row([
+        dbc.Col([dbc.Label("School Year", className="fw-bold"),
+                 dbc.Select(id="rp_year", options=[], value=None)], md=3),
+        dbc.Col([dbc.Label("Quarter", className="fw-bold"),
+                 dbc.Select(id="rp_quarter",
+                            options=[{"label": "All quarters", "value": "all"}]
+                                    + [{"label": q, "value": q} for q in QUARTERS],
+                            value="all")], md=2),
+        dbc.Col([dbc.Label("Year Level", className="fw-bold"),
+                 dbc.Select(id="rp_grade",
+                            options=[{"label": "All grades", "value": "all"}]
+                                    + [{"label": f"Grade {g}", "value": str(g)} for g in range(1, 7)],
+                            value="all")], md=2),
+        dbc.Col([dbc.Label("Period", className="fw-bold d-block"),
+                 dcc.DatePickerRange(id="rp_dates", display_format="YYYY-MM-DD")],
+                id="rp_dates_col", md=3),
+        dbc.Col(dbc.Button([html.I(className="bi bi-download me-2"), "Export CSV"],
+                           id="rp_export", color="primary", outline=True, n_clicks=0),
+                md=2, className="text-md-end"),
+    ], className="g-3 align-items-end mb-3"),
+
+    html.Div(dbc.Row([
+        dbc.Col([dbc.Label("Flag if absences are at least", className="fw-bold"),
+                 dbc.Input(id="rp_min_absences", type="number", min=1, step=1,
+                           value=DEFAULT_MIN_ABSENCES)], md=3),
+        dbc.Col([dbc.Label("or attendance is below (%)", className="fw-bold"),
+                 dbc.Input(id="rp_min_rate", type="number", min=1, max=100, step=1,
+                           value=DEFAULT_MIN_RATE)], md=3),
+        dbc.Col(dbc.Switch(id="rp_flagged_only", label="Flagged students only", value=False),
+                md=3, className="d-flex align-items-end"),
+    ], className="g-3"), id="rp_opt_absent", className="d-none mb-3"),
+
+    dbc.Tabs([dbc.Tab(label=label, tab_id=key) for key, label in TABS],
+             id="rp_tabs", active_tab="enrol", className="mb-3"),
+
+    html.Div(id="rp_body"),
 ])
+
+
+# ---------------------------------------------------------------------------
+# Callbacks
+# ---------------------------------------------------------------------------
+@app.callback(
+    Output("rp_year", "options"),
+    Output("rp_year", "value"),
+    Input("url", "pathname"),
+    State("rp_year", "value"),
+)
+def rp_load_years(pathname, current):
+    if pathname != PATH:
+        raise PreventUpdate
+    options = get_school_year_options()
+    valid = [o["value"] for o in options]
+    return options, current if current in valid else get_current_school_year()
+
+
+@app.callback(
+    Output("rp_dates", "start_date"),
+    Output("rp_dates", "end_date"),
+    Input("rp_year", "value"),
+)
+def rp_default_dates(year):
+    if not year:
+        raise PreventUpdate
+    start, end = year_range(year)
+    return start.isoformat(), end.isoformat()
+
+
+@app.callback(
+    Output("rp_dates_col", "className"),
+    Output("rp_opt_absent", "className"),
+    Input("rp_tabs", "active_tab"),
+)
+def rp_toggle_options(tab):
+    dates = "" if tab in ("progress", "feeding", "absent") else "d-none"
+    absent = "mb-3" if tab == "absent" else "d-none"
+    return dates, absent
+
+
+def make_filters(year, quarter, grade, start, end,
+                 min_absences, min_rate, flagged_only):
+    default_start, default_end = year_range(year)
+    return {
+        "year": year,
+        "quarter": None if quarter in (None, "", "all") else quarter,
+        "grade": None if grade in (None, "", "all") else grade,
+        "start": parse_date(start, default_start),
+        "end": parse_date(end, default_end),
+        "min_absences": int(min_absences or DEFAULT_MIN_ABSENCES),
+        "min_rate": float(min_rate or DEFAULT_MIN_RATE),
+        "flagged_only": bool(flagged_only),
+    }
+
+
+FILTER_INPUTS = [
+    Input("rp_year", "value"),
+    Input("rp_quarter", "value"),
+    Input("rp_grade", "value"),
+    Input("rp_dates", "start_date"),
+    Input("rp_dates", "end_date"),
+    Input("rp_min_absences", "value"),
+    Input("rp_min_rate", "value"),
+    Input("rp_flagged_only", "value"),
+]
+
+
+@app.callback(
+    Output("rp_body", "children"),
+    Input("url", "pathname"),
+    Input("rp_tabs", "active_tab"),
+    *FILTER_INPUTS,
+)
+def rp_render(pathname, tab, year, quarter, grade, start, end,
+              min_absences, min_rate, flagged_only):
+    if pathname != PATH or not year or tab not in BUILDERS:
+        raise PreventUpdate
+
+    filters = make_filters(year, quarter, grade, start, end,
+                           min_absences, min_rate, flagged_only)
+    try:
+        result = BUILDERS[tab](filters)
+    except Exception as exc:
+        return dbc.Alert(f"Unable to build this report: {exc}", color="danger")
+
+    if result is None:
+        return dbc.Alert("No data for the selected filters.", color="info")
+    return render_result(result)
+
+
+@app.callback(
+    Output("rp_download", "data"),
+    Input("rp_export", "n_clicks"),
+    State("rp_tabs", "active_tab"),
+    State("rp_year", "value"),
+    State("rp_quarter", "value"),
+    State("rp_grade", "value"),
+    State("rp_dates", "start_date"),
+    State("rp_dates", "end_date"),
+    State("rp_min_absences", "value"),
+    State("rp_min_rate", "value"),
+    State("rp_flagged_only", "value"),
+    prevent_initial_call=True,
+)
+def rp_export(n_clicks, tab, year, quarter, grade, start, end,
+              min_absences, min_rate, flagged_only):
+    if not n_clicks or not year or tab not in BUILDERS:
+        raise PreventUpdate
+
+    filters = make_filters(year, quarter, grade, start, end,
+                           min_absences, min_rate, flagged_only)
+    result = BUILDERS[tab](filters)
+    if result is None:
+        raise PreventUpdate
+
+    filename = f"{tab}_report_{year}.csv"
+    return dcc.send_data_frame(result["detail"].to_csv, filename, index=False)
