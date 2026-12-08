@@ -203,3 +203,18 @@ def can_edit_enrolment(user, enrolment_id):
         return False
 
     return can_edit_class(user, int(df['class_id'][0]))
+
+# Employee-roster permissions. Coordinators and nurses may view the roster,
+# but only the principal may create or change employee records.
+def can_view_employee_roster(user):
+    return user is not None and user.get('designation') in (
+        'principal', 'nurse', 'coordinator'
+    )
+
+
+def can_manage_employees(user):
+    return user is not None and user.get('designation') == 'principal'
+
+
+def can_add_class(user):
+    return user is not None and user.get('designation') in ('principal', 'teacher')
