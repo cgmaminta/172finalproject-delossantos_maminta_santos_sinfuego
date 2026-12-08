@@ -408,3 +408,52 @@ CREATE INDEX IF NOT EXISTS ix_meal_plan_details_meal_id
 
 CREATE INDEX IF NOT EXISTS ix_meal_plan_details_plan_id
     ON meal_plan_details (plan_id);
+
+-- Run once, before deploying the new .py files.
+-- 1) Quarters become a configurable date range (stored on program_cycle).
+-- 2) Classes belong to an academic year instead of a quarter.
+BEGIN;
+
+ALTER TABLE program_cycle
+    ADD COLUMN IF NOT EXISTS start_date DATE,
+    ADD COLUMN IF NOT EXISTS end_date   DATE;
+
+ALTER TABLE program_cycle DROP CONSTRAINT IF EXISTS program_cycle_dates_chk;
+ALTER TABLE program_cycle
+    ADD CONSTRAINT program_cycle_dates_chk
+    CHECK (start_date IS NULL OR end_date IS NULL OR start_date <= end_date);
+
+ALTER TABLE student_class ADD COLUMN IF NOT EXISTS school_year VARCHAR(9);
+
+-- Existing classes: take the year from the quarter they were created under.
+UPDATE student_class sc
+SET    school_year = BTRIM(SPLIT_PART(pc.semester, ' - ', 1))
+FROM   program_cycle pc
+WHERE  pc.cycle_id = sc.cycle_id
+  AND  sc.school_year IS NULL;
+
+-- Anything left over (no cycle): put it in the current open year.
+UPDATE student_class
+SET    school_year = (SELECT school_year FROM academic_year
+                      WHERE NOT acad_year_ended_ind
+                      ORDER BY school_year DESC LIMIT 1)
+WHERE  school_year IS NULL;
+
+ALTER TABLE student_class ALTER COLUMN school_year SET NOT NULL;
+
+-- cycle_id is no longer used by the app; keep the column but stop requiring it.
+ALTER TABLE student_class ALTER COLUMN cycle_id DROP NOT NULL;
+
+-- A section name is unique within an academic year (it repeats every year).
+-- If this fails, two live classes share a section in the same year: fix or
+-- soft-delete one, then re-run. Also drop any older UNIQUE constraint on
+-- student_section alone, or sections could not carry over to the next year.
+CREATE UNIQUE INDEX IF NOT EXISTS student_class_year_section_uq
+    ON student_class (school_year, LOWER(BTRIM(student_section)))
+    WHERE COALESCE(class_delete_ind, FALSE) = FALSE;
+
+COMMIT;
+
+-- Then set each quarter's dates in the app: Class Profiles > Quarter Dates.
+
+---- ayaw mo macommit ah
