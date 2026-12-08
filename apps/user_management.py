@@ -1,7 +1,9 @@
 import secrets
+from datetime import date, datetime
 
 import dash_bootstrap_components as dbc
-from dash import ALL, dcc, html, callback_context
+import psycopg2.errors
+from dash import ALL, dcc, html, callback_context, no_update
 from dash.dependencies import Input, Output, State
 from dash.exceptions import PreventUpdate
 
@@ -12,6 +14,11 @@ from apps import access
 
 PAGE_PATH = "/user_management"
 CODE_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+
+NAME_MAX = 70
+ADDRESS_MAX = 255
+CONTACT_MIN_DIGITS = 7
+CONTACT_MAX_DIGITS = 15
 
 DESIGNATION_OPTIONS = [
     {"label": label, "value": key}
@@ -56,6 +63,110 @@ def date_input_value(value):
 def is_principal(userid):
     user = access.get_user(userid)
     return user is not None and user.get("designation") == "principal"
+
+
+def valid_name_text(value):
+    return all(ch.isalpha() or ch in " .'-" for ch in value)
+
+
+def message_body(messages):
+    """Inline message content: one message as a sentence, several as a list."""
+    if len(messages) == 1:
+        return messages[0]
+    return html.Ul([html.Li(message) for message in messages], className="mb-0")
+
+
+def validate_employee(first, middle, last, designation, contact, birthdate, address, status=None):
+    """Return (errors, cleaned). Cleaned values are only used when errors is empty."""
+    errors = []
+
+    first_c = clean_text(first)
+    middle_c = clean_text(middle)
+    last_c = clean_text(last)
+
+    if not first_c:
+        errors.append("First name is required.")
+    if not last_c:
+        errors.append("Last name is required.")
+
+    for label, value in (("First name", first_c), ("Middle name", middle_c), ("Last name", last_c)):
+        if value and len(value) > NAME_MAX:
+            errors.append(f"{label} must be {NAME_MAX} characters or fewer.")
+        if value and not valid_name_text(value):
+            errors.append(
+                f"{label} may only contain letters, spaces, periods, apostrophes, and hyphens."
+            )
+
+    full_name = combined_name(first_c, middle_c, last_c)
+    if first_c and last_c and len(full_name) > NAME_MAX:
+        errors.append(f"The full name must be {NAME_MAX} characters or fewer.")
+
+    if not designation or designation not in access.DESIGNATIONS:
+        errors.append("Please select a valid designation.")
+
+    contact_c = clean_text(contact)
+    contact_digits = contact_c.replace(" ", "").replace("-", "")
+    if contact_c and (
+        not contact_digits.isdigit()
+        or not CONTACT_MIN_DIGITS <= len(contact_digits) <= CONTACT_MAX_DIGITS
+    ):
+        errors.append(
+            "Contact number must contain only digits (spaces and hyphens are allowed) "
+            f"and be {CONTACT_MIN_DIGITS} to {CONTACT_MAX_DIGITS} digits long."
+        )
+
+    birth_c = clean_text(birthdate)
+    birth_iso = None
+    if birth_c:
+        try:
+            birth_value = date.fromisoformat(birth_c)
+        except ValueError:
+            errors.append("Birthday must be a valid date.")
+        else:
+            if birth_value > date.today():
+                errors.append("Birthday cannot be in the future.")
+            elif birth_value.year < 1900:
+                errors.append("Birthday must be after 1900.")
+            else:
+                birth_iso = birth_value.isoformat()
+
+    address_c = clean_text(address)
+    if len(address_c) > ADDRESS_MAX:
+        errors.append(f"Address must be {ADDRESS_MAX} characters or fewer.")
+
+    if status is not None and status not in ("0", "1"):
+        errors.append("Employment status must be Active or Inactive.")
+
+    cleaned = {
+        "first": first_c,
+        "middle": middle_c or None,
+        "last": last_c,
+        "full_name": full_name,
+        "designation": designation,
+        "contact": contact_digits or None,
+        "birthdate": birth_iso,
+        "address": address_c or None,
+    }
+    return errors, cleaned
+
+
+def name_taken(full_name, exclude_employee_id=None):
+    """True if another roster row already uses this name (case-insensitive)."""
+    if exclude_employee_id is None:
+        df = db.getDataFromDB(
+            "SELECT employee_id FROM teacher WHERE LOWER(BTRIM(teacher_name)) = LOWER(%s)",
+            [full_name], ["employee_id"]
+        )
+    else:
+        df = db.getDataFromDB(
+            """
+            SELECT employee_id FROM teacher
+            WHERE LOWER(BTRIM(teacher_name)) = LOWER(%s)
+              AND employee_id <> %s
+            """,
+            [full_name, exclude_employee_id], ["employee_id"]
+        )
+    return df is not None and not df.empty
 
 
 def get_employee(employee_id):
@@ -175,9 +286,9 @@ layout = html.Div([
                 dbc.Col(
                     dbc.Button(
                         "+ Add Employee", id="er_add_open", color="primary",
-                        size="sm",n_clicks=0, className="ms-auto"
+                        size="sm", n_clicks=0, className="ms-auto"
                     ),
-                    width="auto",className="ms-auto"
+                    width="auto", className="ms-auto"
                 )
             ], className="align-items-center g-2")
         ),
@@ -244,7 +355,7 @@ layout = html.Div([
             dbc.Button("Cancel", id="er_edit_cancel", color="secondary", outline=True),
             dbc.Button("Save Changes", id="er_edit_save", color="primary")
         ])
-    ], id="er_edit_modal", is_open=False, centered=True, backdrop="static")
+    ], id="er_edit_modal", is_open=False, centered=True, backdrop="static"),
 ])
 
 
@@ -319,7 +430,6 @@ def render_roster(pathname, refresh, search_name, filter_designation, filter_sta
             birthday = date_input_value(row["birthdate"])
             if birthday:
                 try:
-                    from datetime import datetime
                     birthday = datetime.strptime(birthday, "%Y-%m-%d").strftime("%b %d, %Y")
                 except ValueError:
                     pass
@@ -376,7 +486,7 @@ def render_roster(pathname, refresh, search_name, filter_designation, filter_sta
         Output("er_new_address", "value"),
         Output("er_alert", "children"),
         Output("er_alert", "color"),
-        Output("er_alert", "is_open")
+        Output("er_alert", "is_open"),
     ],
     [Input("er_add_open", "n_clicks"), Input("er_add_cancel", "n_clicks"), Input("er_add", "n_clicks")],
     [
@@ -395,22 +505,28 @@ def manage_add_employee(open_clicks, cancel_clicks, add_clicks, is_open, userid,
         raise PreventUpdate
 
     if trigger == "er_add_open":
-        return (True, "", "danger", False, refresh, first, middle, last, contact, birthdate, address, "", "success", False)
+        # Open the modal with a clear message area.
+        return (True, "", "danger", False, *([no_update] * 10))
 
     if trigger == "er_add_cancel":
-        return (False, "", "danger", False, refresh, "", "", "", "", None, "", "", "success", False)
+        return (False, "", "danger", False, no_update,
+                "", "", "", "", None, "",
+                no_update, no_update, no_update)
 
     if trigger != "er_add":
         raise PreventUpdate
 
-    if not clean_text(first) or not clean_text(last):
-        return (True, "First name and last name are required.", "danger", True, refresh,
-                first, middle, last, contact, birthdate, address, "", "success", False)
-    if not designation:
-        return (True, "Please select a designation.", "danger", True, refresh,
-                first, middle, last, contact, birthdate, address, "", "success", False)
+    errors, data = validate_employee(first, middle, last, designation, contact, birthdate, address)
+    if errors:
+        # Keep the modal open with the entered values and show the message inside it.
+        return (no_update, message_body(errors), "danger", True, *([no_update] * 10))
 
-    name = combined_name(first, middle, last)
+    if name_taken(data["full_name"]):
+        return (no_update, message_body([
+            f"{data['full_name']} is already on the roster. "
+            "Search for the name in the list to view or edit that record."
+        ]), "warning", True, *([no_update] * 10))
+
     code = make_code()
     try:
         db.modifyDB(
@@ -418,15 +534,23 @@ def manage_add_employee(open_clicks, cancel_clicks, add_clicks, is_open, userid,
                 teacher_name, teacher_first_name, teacher_middle_name, teacher_last_name,
                 designation, contact_number, birthdate, address, signup_code, employee_active
             ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, TRUE)""",
-            [name, clean_text(first), clean_text(middle) or None, clean_text(last),
-             designation, clean_text(contact) or None, birthdate or None,
-             clean_text(address) or None, code]
+            [data["full_name"], data["first"], data["middle"], data["last"],
+             data["designation"], data["contact"], data["birthdate"],
+             data["address"], code]
         )
-        return (False, "", "danger", False, (refresh or 0) + 1, "", "", "", "", None, "",
-                f"Employee added. Registration Code: {code}", "success", True)
-    except Exception as exc:
-        return (True, f"Unable to add employee: {exc}", "danger", True, refresh,
-                first, middle, last, contact, birthdate, address, "", "danger", False)
+    except psycopg2.errors.UniqueViolation:
+        # Two requests added the same name at the same time.
+        return (no_update, message_body([
+            f"{data['full_name']} is already on the roster."
+        ]), "warning", True, *([no_update] * 10))
+    except Exception:
+        return (no_update, message_body([
+            "The employee could not be added. Please try again."
+        ]), "danger", True, *([no_update] * 10))
+
+    return (False, "", "danger", False, (refresh or 0) + 1,
+            "", "", "", "", None, "",
+            f"Employee added. Registration Code: {code}", "success", True)
 
 
 # =============================================================================
@@ -482,11 +606,13 @@ def manage_edit_modal(edit_clicks, cancel_clicks, userid):
 @app.callback(
     [
         Output("er_edit_modal", "is_open", allow_duplicate=True),
-        Output("er_edit_alert", "children"), Output("er_edit_alert", "is_open"),
+        Output("er_edit_alert", "children"),
+        Output("er_edit_alert", "color"),
+        Output("er_edit_alert", "is_open"),
         Output("er_refresh", "data", allow_duplicate=True),
         Output("er_alert", "children", allow_duplicate=True),
         Output("er_alert", "color", allow_duplicate=True),
-        Output("er_alert", "is_open", allow_duplicate=True)
+        Output("er_alert", "is_open", allow_duplicate=True),
     ],
     Input("er_edit_save", "n_clicks"),
     [
@@ -503,14 +629,26 @@ def save_employee(clicks, userid, employee_id, first, middle, last, designation,
                   contact, birthdate, address, status, refresh):
     if not clicks or not is_principal(userid) or not employee_id:
         raise PreventUpdate
-    if not clean_text(first) or not clean_text(last):
-        return (True, "First name and last name are required.", True, refresh, "", "danger", False)
+
+    errors, data = validate_employee(
+        first, middle, last, designation, contact, birthdate, address, status=status
+    )
+    if errors:
+        return (no_update, message_body(errors), "danger", True,
+                no_update, no_update, no_update, no_update)
 
     current_user = access.get_user(userid)
     current_employee_id = current_user.get("employeeid") if current_user else None
-    if employee_id == current_employee_id and (designation != "principal" or status != "1"):
-        return (True, "You cannot deactivate your own Principal account or remove your Principal designation.",
-                True, refresh, "", "danger", False)
+    if employee_id == current_employee_id and (data["designation"] != "principal" or status != "1"):
+        return (no_update, message_body([
+            "You cannot deactivate your own Principal account or remove your Principal designation."
+        ]), "danger", True, no_update, no_update, no_update, no_update)
+
+    if name_taken(data["full_name"], exclude_employee_id=employee_id):
+        return (no_update, message_body([
+            f"{data['full_name']} is already on the roster. "
+            "Search for the name in the list to view or edit that record."
+        ]), "warning", True, no_update, no_update, no_update, no_update)
 
     try:
         db.modifyDB(
@@ -519,11 +657,18 @@ def save_employee(clicks, userid, employee_id, first, middle, last, designation,
                 teacher_last_name = %s, designation = %s, contact_number = %s,
                 birthdate = %s, address = %s, employee_active = %s
             WHERE employee_id = %s""",
-            [combined_name(first, middle, last), clean_text(first), clean_text(middle) or None,
-             clean_text(last), designation, clean_text(contact) or None,
-             birthdate or None, clean_text(address) or None, status == "1", employee_id]
+            [data["full_name"], data["first"], data["middle"], data["last"],
+             data["designation"], data["contact"], data["birthdate"],
+             data["address"], status == "1", employee_id]
         )
-        return (False, "", False, (refresh or 0) + 1,
-                "Employee information updated successfully.", "success", True)
-    except Exception as exc:
-        return (True, f"Unable to update employee: {exc}", True, refresh, "", "danger", False)
+    except psycopg2.errors.UniqueViolation:
+        return (no_update, message_body([
+            f"{data['full_name']} is already on the roster."
+        ]), "warning", True, no_update, no_update, no_update, no_update)
+    except Exception:
+        return (no_update, message_body([
+            "The employee could not be updated. Please try again."
+        ]), "danger", True, no_update, no_update, no_update, no_update)
+
+    return (False, "", "danger", False, (refresh or 0) + 1,
+            "Employee information updated successfully.", "success", True)
