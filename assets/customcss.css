@@ -9,6 +9,21 @@
   --bs-body-color: var(--dark-green);
   --bs-card-color: var(--dark-green);
 }
+/* ===== Home page background photo ===== */
+body:has(.hero-title) {
+  background-image:
+    linear-gradient(rgba(247, 244, 213, 0.95), rgba(247, 244, 213, 0.95)),
+    url('/assets/Feeding.webp');
+  background-size: cover;
+  background-position: center;
+  background-repeat: no-repeat;
+  background-attachment: fixed;
+}
+
+/* Hide the photo panel on the right, since the photo is now the background */
+body:has(.hero-title) .hero-panel {
+  display: none;
+}
 
 /* ===== Attendance calendar ===== */
 :root {
@@ -396,7 +411,7 @@ body {
   line-height: 1.15;
 }
 .hero-accent {
-  font-style: italic;
+  font-style: normal;
   color: var(--moss-green);
 }
 .hero-intro {
