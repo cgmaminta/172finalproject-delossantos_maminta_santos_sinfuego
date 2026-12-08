@@ -17,10 +17,10 @@ def nav_link(label, icon, href, extra=""):
 # Each tuple is (module key, label, icon, link). The module keys match access.py.
 MENU = [
     ("home", "Home", "house-fill", "/home"),
+    ("class_profiles", "Class Profiles", "people", "/class_profiles/class_profiles_management"),
     ("health", "Health Records", "card-checklist",
      "/school_health_records/health_records_management"),
     ("daily_log", "Daily Log", "calendar-check", "/daily_log/daily_log_management"),
-    ("class_profiles", "Class Profiles", "people", "/class_profiles/class_profiles_management"),
     ("meal_plans", "Meal Plans", "basket", "/meal_plans/meal_plans_management"),
     ("reports", "Reports", "bar-chart-line", "/reports/report"),
     ("users", "Employee Roster", "person-gear", "/user_management"),
