@@ -327,6 +327,7 @@ def dl_load_list(log_date, _refresh, pathname, year, userid):
                sc.grade_level AS grade,
                sc.student_section AS section,
                dl.attendance_status AS status,
+               rt.teacher_name AS recorded_by_name,
                lr.z_score
         FROM program_enrolment pe
             JOIN student s ON s.student_lrn = pe.student_lrn
@@ -336,6 +337,8 @@ def dl_load_list(log_date, _refresh, pathname, year, userid):
             LEFT JOIN daily_log dl
                    ON dl.enrolment_id = pe.enrolment_id
                   AND dl.log_date::date = %s
+            LEFT JOIN users ru ON ru.user_id = dl.recorded_by
+            LEFT JOIN teacher rt ON rt.employee_id = ru.employee_id
             LEFT JOIN LATERAL (
                 SELECT h.z_score
                 FROM health_record h
@@ -351,7 +354,8 @@ def dl_load_list(log_date, _refresh, pathname, year, userid):
     df = db.getDataFromDB(
         sql,
         [year, log_day, employee_id, employee_id],
-        ['enrolment_id', 'lrn', 'last_name', 'grade', 'section', 'status', 'z_score'],
+        ['enrolment_id', 'lrn', 'last_name', 'grade', 'section', 'status',
+         'recorded_by_name', 'z_score'],
     )
 
     if df is None or df.empty:
@@ -369,6 +373,8 @@ def dl_load_list(log_date, _refresh, pathname, year, userid):
     for _, r in df.iterrows():
         enrolment_id = int(r['enrolment_id'])
         status = status_from_bool(r['status'])
+        recorder = r['recorded_by_name']
+        recorder = '—' if recorder is None or pd.isna(recorder) else recorder
 
         if status:
             status_cell = dbc.Badge(STATUS_LABEL[status], color=STATUS_COLOR[status])
@@ -407,9 +413,10 @@ def dl_load_list(log_date, _refresh, pathname, year, userid):
                         className='text-nowrap',
                         style=cell,
                     ),
+                    html.Td(recorder, style=cell),
                     html.Td(
                         dbc.Button(
-                            'Record',
+                            'Check record',
                             href=f"{PROFILE_PATH}?enrolment={enrolment_id}&month={log_day:%Y-%m}",
                             color='secondary',
                             outline=True,
@@ -426,7 +433,8 @@ def dl_load_list(log_date, _refresh, pathname, year, userid):
               'padding': '0.4rem 0.5rem', 'boxShadow': 'inset 0 -1px 0 #dee2e6'}
     header = html.Thead(
         html.Tr([html.Th(h, style=sticky) for h in [
-            'LRN', 'Last Name', 'Grade & Section', 'Status', 'Attendance', '',
+            'LRN', 'Last Name', 'Grade & Section', 'Status', 'Attendance',
+            'Recorded By', '',
         ]])
     )
     # The list scrolls inside its own box so the header and filters stay in view.
@@ -492,10 +500,10 @@ def dl_record_attendance(present_clicks, absent_clicks, log_date, userid, refres
 
     db.modifyDB(
         """
-        INSERT INTO daily_log (log_date, attendance_status, enrolment_id)
-        VALUES (%s, %s, %s)
+        INSERT INTO daily_log (log_date, attendance_status, enrolment_id, recorded_by)
+        VALUES (%s, %s, %s, %s)
         """,
-        [log_day, is_present, enrolment_id],
+        [log_day, is_present, enrolment_id, userid],
     )
 
     if is_present:

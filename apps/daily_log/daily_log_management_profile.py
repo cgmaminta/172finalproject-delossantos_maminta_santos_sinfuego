@@ -21,6 +21,18 @@ STATUS_OPTIONS = [
     {'label': 'No record', 'value': 'none'},
 ]
 
+# Small text under each day number showing who recorded it
+RECORDER_STYLE = {
+    'fontSize': '0.6rem',
+    'lineHeight': '1.1',
+    'display': 'block',
+    'whiteSpace': 'nowrap',
+    'overflow': 'hidden',
+    'textOverflow': 'ellipsis',
+    'opacity': 0.85,
+    'marginTop': '0.1rem',
+}
+
 
 def today_manila():
     return datetime.datetime.now(ZoneInfo('Asia/Manila')).date()
@@ -179,22 +191,33 @@ def pf_render(pathname, search, _refresh):
 
     student = f"{name_df['last_name'][0]}, {name_df['first_name'][0]}"
 
+    # Each log for the month, with the name of the teacher who recorded it
     log_df = db.getDataFromDB(
         """
-        SELECT log_date, attendance_status AS status
-        FROM daily_log
-        WHERE enrolment_id = %s
-          AND log_date >= %s
-          AND log_date < %s
+        SELECT dl.log_date,
+               dl.attendance_status AS status,
+               t.teacher_name AS recorded_by_name
+        FROM daily_log dl
+            LEFT JOIN users u ON u.user_id = dl.recorded_by
+            LEFT JOIN teacher t ON t.employee_id = u.employee_id
+        WHERE dl.enrolment_id = %s
+          AND dl.log_date >= %s
+          AND dl.log_date < %s
         """,
         [enrolment_id, first_day, next_month],
-        ['log_date', 'status'],
+        ['log_date', 'status', 'recorded_by_name'],
     )
     status_by_day = {}
+    recorder_by_day = {}
     for _, r in log_df.iterrows():
+        day_number = pd.Timestamp(r['log_date']).day
         status = status_from_bool(r['status'])
         if status:
-            status_by_day[pd.Timestamp(r['log_date']).day] = status
+            status_by_day[day_number] = status
+            name = r['recorded_by_name']
+            recorder_by_day[day_number] = (
+                '—' if name is None or pd.isna(name) else name
+            )
 
     today = today_manila()
 
@@ -239,17 +262,21 @@ def pf_render(pathname, search, _refresh):
             if day_date == today:
                 classes.append('dl-today')
 
-            cells.append(
-                html.Td(
-                    html.Button(
-                        str(day),
-                        id={'type': 'pf_day', 'index': day},
-                        n_clicks=0,
-                        className='dl-day-btn',
-                    ),
-                    className=' '.join(classes),
+            content = [
+                html.Button(
+                    str(day),
+                    id={'type': 'pf_day', 'index': day},
+                    n_clicks=0,
+                    className='dl-day-btn',
+                ),
+            ]
+            if day in recorder_by_day:
+                content.append(
+                    html.Span(recorder_by_day[day], style=RECORDER_STYLE,
+                              title=f'Recorded by {recorder_by_day[day]}')
                 )
-            )
+
+            cells.append(html.Td(content, className=' '.join(classes)))
         body_rows.append(html.Tr(cells))
 
     calendar_table = dbc.Table(
@@ -315,14 +342,17 @@ def pf_pick_day(clicks, search):
     State('pf_selected_day', 'data'),
     State('url', 'search'),
     State('pf_refresh', 'data'),
+    State('currentuserid', 'data'),
     prevent_initial_call=True,
 )
-def pf_save(n_clicks, choice, selected_day, search, refresh):
+def pf_save(n_clicks, choice, selected_day, search, refresh, userid):
     enrolment_id, _ = parse_params(search)
     if not enrolment_id or not selected_day:
         return 'Pick a day on the calendar first.', 'warning', True, no_update
     if not choice:
         return 'Choose Present, Absent, or No record.', 'warning', True, no_update
+    if not userid or userid < 0:
+        return 'Your session has expired. Please log in again.', 'danger', True, no_update
 
     day = datetime.date.fromisoformat(selected_day)
     if day > today_manila():
@@ -343,19 +373,20 @@ def pf_save(n_clicks, choice, selected_day, search, refresh):
         if current is None:
             db.modifyDB(
                 """
-                INSERT INTO daily_log (log_date, attendance_status, enrolment_id)
-                VALUES (%s, %s, %s)
+                INSERT INTO daily_log (log_date, attendance_status, enrolment_id, recorded_by)
+                VALUES (%s, %s, %s, %s)
                 """,
-                [day, is_present, enrolment_id],
+                [day, is_present, enrolment_id, userid],
             )
         else:
             db.modifyDB(
                 """
                 UPDATE daily_log
-                SET attendance_status = %s
+                SET attendance_status = %s,
+                    recorded_by = %s
                 WHERE enrolment_id = %s AND log_date::date = %s
                 """,
-                [is_present, enrolment_id, day],
+                [is_present, userid, enrolment_id, day],
             )
         message = 'Saved as present.' if is_present else 'Saved as absent.'
         color = 'success'

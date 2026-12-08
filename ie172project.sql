@@ -457,3 +457,8 @@ COMMIT;
 -- Then set each quarter's dates in the app: Class Profiles > Quarter Dates.
 
 ---- ayaw mo macommit ah
+
+--- konting update para makeep kung sino nagrecord ng attendance, run this block lang
+ALTER TABLE daily_log
+    ADD COLUMN IF NOT EXISTS recorded_by integer REFERENCES users(user_id);
+--- block ends 
