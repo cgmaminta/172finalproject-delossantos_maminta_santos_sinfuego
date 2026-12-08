@@ -20,6 +20,7 @@ from apps.academic_year import (
     get_quarter_periods,
     get_school_year_options,
     is_year_ended,
+    latest_ended_year,  # >>> ADDED
     next_school_year,
     reopen_last_school_year,
     save_quarter_periods,
@@ -515,14 +516,22 @@ def update_year_controls(selected_year, _year_refresh, userid):
     else:
         end_disabled, hint = False, f"End academic year {current}"
 
-    # Only the principal can reopen, and only the most recently ended year.
+    # >>> CHANGED: Reopen always applies to the most recently ended year, so it no
+    # longer depends on which year is selected in the dropdown.
+    latest_ended = latest_ended_year()
+
     if not principal:
         reopen_disabled, reopen_hint = True, "Only the principal can reopen an academic year."
-    elif not can_reopen_year(selected):
+    elif latest_ended is None:
+        reopen_disabled, reopen_hint = True, "No academic year has been ended yet."
+    elif not can_reopen_year(latest_ended):
         reopen_disabled = True
-        reopen_hint = "Select the most recently ended academic year to reopen it."
+        reopen_hint = (
+            f"{latest_ended} cannot be reopened because the following "
+            "academic year is not the open one."
+        )
     else:
-        reopen_disabled, reopen_hint = False, f"Reopen academic year {selected}"
+        reopen_disabled, reopen_hint = False, f"Reopen academic year {latest_ended}"
 
     return status, ended, end_disabled, hint, reopen_disabled, reopen_hint
 
