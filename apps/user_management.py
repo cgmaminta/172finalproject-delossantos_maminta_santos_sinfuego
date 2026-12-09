@@ -293,7 +293,7 @@ layout = html.Div([
             ], className="align-items-center g-2")
         ),
         dbc.CardBody(html.Div(id="er_table"))
-    ], className="shadow-sm"),
+    ], className="shadow-sm border-0"),
 
     # Add Employee modal
     dbc.Modal([
