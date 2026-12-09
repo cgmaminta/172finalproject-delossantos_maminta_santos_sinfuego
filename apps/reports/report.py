@@ -3,7 +3,7 @@
 Five reports for the School Feeding Program:
   1. Active / Inactive Beneficiaries
   2. High-Priority Beneficiaries
-  3. Progress Report (weight, BMI, Z-score)
+  3. Progress Report (weight, height, BMI, Z-score)
   4. Daily Feeding Attendance
   5. Absenteeism Report
 
@@ -409,7 +409,7 @@ def report_priority(f):
 
 
 # ---------------------------------------------------------------------------
-# REPORT 3: Progress (weight, BMI, Z-score)
+# REPORT 3: Progress (weight, height, BMI, Z-score)
 # ---------------------------------------------------------------------------
 def distance_from_normal(z):
     return max(0.0, abs(z) - NORMAL_Z)
@@ -433,7 +433,7 @@ def report_progress(f):
     where, params = scope(f)
     df = db.getDataFromDB(
         f"""SELECT pe.enrolment_id, {NAME_COLS},
-                   hr.record_id, hr.record_date, hr.weight, hr.bmi, hr.z_score
+                   hr.record_id, hr.record_date, hr.height, hr.weight, hr.bmi, hr.z_score
             {BASE_FROM}
             LEFT JOIN health_record hr
                    ON hr.student_lrn = s.student_lrn
@@ -441,7 +441,7 @@ def report_progress(f):
             WHERE {where} AND {ACTIVE}
             {ORDER_STUDENTS}""",
         [f["start"], f["end"]] + params,
-        ["enrolment_id"] + NAMES + ["record_id", "record_date", "weight", "bmi", "z_score"],
+        ["enrolment_id"] + NAMES + ["record_id", "record_date", "height", "weight", "bmi", "z_score"],
     )
     if df is None or df.empty:
         return None
@@ -450,7 +450,7 @@ def report_progress(f):
     df = beneficiaries_only(df, f)
     if df.empty:
         return None
-    for col in ("weight", "bmi", "z_score"):
+    for col in ("height", "weight", "bmi", "z_score"):
         df[col] = pd.to_numeric(df[col], errors="coerce")
     df["record_date"] = pd.to_datetime(df["record_date"], errors="coerce")
 
@@ -466,6 +466,7 @@ def report_progress(f):
             zb = None if pd.isna(b["z_score"]) else float(b["z_score"])
             row.update({
                 "Weight Change": fmt_signed(b["weight"] - a["weight"]),
+                "Height Change": fmt_signed(b["height"] - a["height"]),
                 "BMI Change": fmt_signed(b["bmi"] - a["bmi"]),
                 "Z Change": fmt_signed(None if za is None or zb is None else zb - za),
                 "z_delta": None if za is None or zb is None else zb - za,
@@ -475,7 +476,7 @@ def report_progress(f):
 
     out = pd.DataFrame(rows)
     # If nobody has 2+ assessments in the period, these columns were never created.
-    for col in ["Weight Change", "BMI Change", "Z Change", "z_delta"]:
+    for col in ["Weight Change", "Height Change", "BMI Change", "Z Change", "z_delta"]:
         if col not in out.columns:
             out[col] = None
     out["z_delta"] = pd.to_numeric(out["z_delta"], errors="coerce")
@@ -498,8 +499,11 @@ def report_progress(f):
     summary = add_total(summary, "Year Level", trends + ["Total"])
     summary.loc[summary.index[-1], "Avg Z Change"] = fmt_signed(out["z_delta"].mean())
 
-    detail = out[["LRN", "Student", "Class", "Weight Change", "BMI Change", "Z Change", "Trend"]] \
-        .rename(columns={"Weight Change": "Weight Change (kg)", "Z Change": "Z-score Change"}) \
+    detail = out[["LRN", "Student", "Class", "Weight Change", "Height Change",
+                  "BMI Change", "Z Change", "Trend"]] \
+        .rename(columns={"Weight Change": "Weight Change (kg)",
+                         "Height Change": "Height Change (cm)",
+                         "Z Change": "Z-score Change"}) \
         .fillna("—")
     stats = [(t, int((out["Trend"] == t).sum()), c) for t, c in
              [("Improving", "success"), ("Stable", "secondary"),
@@ -507,7 +511,8 @@ def report_progress(f):
     note = (f"Beneficiaries only (High priority on their latest assessment in the period). "
             f"First vs. latest assessment between {f['start']} and {f['end']}; at least 2 are needed. "
             f"Trend uses the Z-score's distance from the normal band (P15 to P85); "
-            f"a change of {Z_CHANGE} or more counts as a real shift.")
+            f"a change of {Z_CHANGE} or more counts as a real shift. "
+            f"Height change is shown for context and does not affect the trend.")
     return {"detail": detail, "summary": summary, "stats": stats,
             "figure": stacked_by_grade(summary, trends, "Progress by year level"),
             "title": "Student progress", "badges": ["Trend"], "note": note}

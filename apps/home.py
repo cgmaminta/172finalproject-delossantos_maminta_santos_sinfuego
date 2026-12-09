@@ -8,6 +8,9 @@ from dash.exceptions import PreventUpdate
 from app import app
 from apps import dbconnect as db
 from apps.access import ACCESS, get_user, scope_employee_id
+from apps.academic_year import get_current_school_year
+
+HIGH_RISK_Z = -1.6448536269514722  # 5th percentile, same as daily log
 
 
 # =============================================================================
@@ -50,7 +53,7 @@ def stat_card(label, value, css_class):
 
 
 def attendance_stats(user, day):
-    """Present, absent, and not-recorded counts for the sections this user can see."""
+    """Present, absent, and not-recorded counts for high-risk students this user can see."""
     scope = scope_employee_id(user)
 
     df = db.getDataFromDB(
@@ -61,15 +64,23 @@ def attendance_stats(user, day):
         FROM program_enrolment pe
             JOIN student s ON s.student_lrn = pe.student_lrn
             JOIN student_class sc ON sc.class_id = pe.class_id
+                  AND sc.school_year = %s
+                  AND COALESCE(sc.class_delete_ind, FALSE) = FALSE
+            JOIN LATERAL (
+                SELECT h.z_score
+                FROM health_record h
+                WHERE h.student_lrn = pe.student_lrn
+                ORDER BY h.record_date DESC NULLS LAST, h.record_id DESC
+                LIMIT 1
+            ) hr ON hr.z_score < %s
             LEFT JOIN daily_log dl
                    ON dl.enrolment_id = pe.enrolment_id
                   AND dl.log_date::date = %s
         WHERE COALESCE(pe.enrolment_status, TRUE) = TRUE
           AND COALESCE(s.student_delete_ind, FALSE) = FALSE
-          AND COALESCE(sc.class_delete_ind, FALSE) = FALSE
           AND (%s IS NULL OR sc.employee_id = %s)
         """,
-        [day, scope, scope],
+        [get_current_school_year(), HIGH_RISK_Z, day, scope, scope],
         ['enrolled', 'present', 'absent'],
     )
 
