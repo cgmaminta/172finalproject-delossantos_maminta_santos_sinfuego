@@ -299,9 +299,7 @@ layout = html.Div([
 ])
 
 
-# =========================================================
-# RENDER PROFILE
-# =========================================================
+# Show profile
 
 @app.callback(
     Output("prof_info", "children"),
@@ -437,9 +435,7 @@ def render_profile(pathname, refresh, userid):
     ], style={"maxWidth": "1200px", "width": "100%"})
 
 
-# =========================================================
-# OPEN / CLOSE EMPLOYEE MODAL
-# =========================================================
+# Open/close modal edit
 
 @app.callback(
     [
@@ -495,9 +491,7 @@ def toggle_employee_modal(edit_clicks, cancel_clicks, userid):
     )
 
 
-# =========================================================
-# SAVE EMPLOYEE INFORMATION
-# =========================================================
+# Saving employee info
 
 @app.callback(
     [
@@ -590,9 +584,7 @@ def save_employee(
     )
 
 
-# =========================================================
-# OPEN / CLOSE ACCOUNT MODAL
-# =========================================================
+# Account modal close/open
 
 @app.callback(
     [
@@ -624,9 +616,7 @@ def toggle_account_modal(edit_clicks, cancel_clicks, userid):
     return True, user["username"], ""
 
 
-# =========================================================
-# SAVE USERNAME / PASSWORD
-# =========================================================
+# Saving username and pw
 
 @app.callback(
     [

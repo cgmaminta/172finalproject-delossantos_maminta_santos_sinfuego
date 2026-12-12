@@ -126,11 +126,6 @@ layout = html.Div(
     ]
 )
 
-
-# =============================================================================
-# RENDER: title, navigation, summary, and the month calendar
-# =============================================================================
-
 def summary_strip(present, absent, no_record, rate):
     def stat(label, value, color, first=False):
         return html.Div(
@@ -298,10 +293,6 @@ def pf_render(pathname, search, _refresh):
     return title, nav, summary, [calendar_table, legend]
 
 
-# =============================================================================
-# PICK A DAY: load its current status into the editor
-# =============================================================================
-
 @app.callback(
     Output('pf_selected_day', 'data'),
     Output('pf_status', 'value'),
@@ -326,11 +317,6 @@ def pf_pick_day(clicks, search):
     current = status_on(enrolment_id, chosen)
     label = f"Edit {chosen.strftime('%A, %B %d, %Y')}"
     return chosen.isoformat(), current or 'none', label, ''
-
-
-# =============================================================================
-# SAVE: insert, update, or delete the record for the selected day
-# =============================================================================
 
 @app.callback(
     Output('pf_alert', 'children'),

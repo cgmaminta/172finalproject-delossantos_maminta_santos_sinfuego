@@ -13,10 +13,6 @@ from apps.academic_year import get_current_school_year
 HIGH_RISK_Z = -1.6448536269514722  # 5th percentile, same as daily log
 
 
-# =============================================================================
-# HERO BUTTONS: each button only shows if the user's designation can open it.
-# =============================================================================
-
 HERO_BUTTONS = [
     ('daily_log', 'Open Daily Log', '/daily_log/daily_log_management'),
     ('reports', 'View Reports', '/reports/report'),
@@ -30,10 +26,6 @@ CATEGORY_ICONS = {
     'Fruits / Dessert': 'bi-apple',
 }
 
-
-# =============================================================================
-# HELPERS
-# =============================================================================
 
 def now_manila():
     return datetime.datetime.now(ZoneInfo('Asia/Manila'))
@@ -234,9 +226,7 @@ layout = html.Div(
 )
 
 
-# =============================================================================
-# CALLBACK: greeting, hero buttons, and today's stats for this user
-# =============================================================================
+# Today's stats; homepage
 
 @app.callback(
     Output('home_title', 'children'),

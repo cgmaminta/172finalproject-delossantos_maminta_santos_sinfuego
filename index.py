@@ -2,13 +2,11 @@ import webbrowser
 
 import dash
 import dash_bootstrap_components as dbc
-# >>> CHANGED: added no_update
 from dash import dcc, html, Input, Output, State, no_update
 from dash.exceptions import PreventUpdate
 
 from app import app
 from apps import commonmodules as cm
-# >>> ADDED: access control, profile page and employee roster page
 from apps import access, profile, user_management
 from apps import home, signup, login
 
@@ -37,12 +35,8 @@ app.layout = html.Div(
         dcc.Store(id="currentuserid", data=-1, storage_type="session"),
         dcc.Store(id="currentrole", data=-1, storage_type="session"),
 
-        # Navigation bar
-        # >>> CHANGED: starts empty. The render_navbar callback below fills it
-        # depending on who is logged in (it was html.Div(cm.navbar, id="navbar_div")).
         html.Div(id="navbar_div"),
 
-        # >>> ADDED: role indicator, top right on every page (empty when logged out)
         html.Div(id="role_badge", className="role-badge"),
 
         # Selected page is rendered here
@@ -51,7 +45,7 @@ app.layout = html.Div(
 )
 
 
-# >>> ADDED: builds the sidebar based on the logged-in user's designation
+
 @app.callback(
     Output("navbar_div", "children"),
     Input("currentuserid", "data"),
@@ -65,7 +59,7 @@ def render_navbar(userid):
     return cm.build_navbar(user["designation"])
 
 
-# >>> ADDED: shows "You are viewing as: [Role]" on every page
+# Shows the role for each page
 @app.callback(
     Output("role_badge", "children"),
     Input("currentuserid", "data"),
@@ -83,18 +77,18 @@ def show_role_badge(userid):
         Output("page_content", "children"),
         Output("sessionlogout", "data"),
         Output("navbar_div", "className"),
-        # >>> ADDED: displaypage now also resets the user id on /logout
+        # Display page reset when logging out
         Output("currentuserid", "data", allow_duplicate=True),
     ],
     [
         Input("url", "pathname"),
-        # Re-render the page whenever the logged-in user changes (login/logout)
+        # Render the page when there a new type of user logs in
         Input("currentuserid", "data"),
     ],
     [
         State("sessionlogout", "data"),
     ],
-    # >>> ADDED: required because currentuserid is also written by login.py
+    # Required because currentuserid is also written by login.py
     prevent_initial_call="initial_duplicate",
 )
 def displaypage(pathname, userid, sessionlogout):
@@ -106,9 +100,8 @@ def displaypage(pathname, userid, sessionlogout):
     if eventid not in ("url", "currentuserid"):
         raise PreventUpdate
 
-    # >>> ADDED: look the user up in the database.
-    # None means the user is logged out, deleted, or marked inactive
-    # by the principal in the Employee Roster.
+    # Look the user up in the database.
+    # None means the user is logged out, deleted, or marked inactive by the principal in the Employee Roster.
     user = access.get_user(userid)
     if user is None:
         userid = -1
@@ -130,7 +123,7 @@ def displaypage(pathname, userid, sessionlogout):
         elif pathname == "/signup":
             returnlayout = home.layout
 
-        # >>> ADDED: blocks pages that the user's designation is not allowed to open
+        # Blocks pages that the user's designation is not allowed to open
         elif not access.can_access(user["designation"], pathname):
             returnlayout = dbc.Alert(
                 "You do not have access to this page.",
@@ -141,7 +134,7 @@ def displaypage(pathname, userid, sessionlogout):
         elif pathname in ["/", "/home"]:
             returnlayout = home.layout
 
-        # >>> ADDED: profile page and employee roster page
+        # Profile page and employee roster page
         elif pathname == "/profile":
             returnlayout = profile.layout
 
@@ -170,7 +163,6 @@ def displaypage(pathname, userid, sessionlogout):
             returnlayout = class_profiles_management.layout
 
         # Individual class page. The class ID is included at the end of the URL.
-        # Example: /student-details/12
         elif pathname and pathname.startswith("/student-details/"):
             returnlayout = student_details_management_profile.layout
 
@@ -198,16 +190,11 @@ def displaypage(pathname, userid, sessionlogout):
     # Hide the navbar when logged out.
     navbar_classname = "d-none" if sessionlogout else ""
 
-    # >>> ADDED: on /logout, clear the stored user id; otherwise leave it alone
+    # On /logout, clear the stored user id; otherwise leave it alone
     new_userid = -1 if pathname == "/logout" else no_update
 
-    # >>> CHANGED: returns 4 values now (added new_userid)
+    # Returns 4 values now (added new_userid)
     return [returnlayout, sessionlogout, navbar_classname, new_userid]
-
-
-# >>> REMOVED: the old reset_user_on_logout callback is gone,
-# since displaypage now does the reset itself.
-
 
 if __name__ == "__main__":
     webbrowser.open("http://127.0.0.1:8050/", new=0, autoraise=True)

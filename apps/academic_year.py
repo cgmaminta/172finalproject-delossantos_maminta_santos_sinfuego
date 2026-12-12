@@ -133,9 +133,7 @@ def end_current_school_year():
     return ended, new_year
 
 
-# =============================================================================
-# REOPENING THE LAST ENDED YEAR (undo for "End Academic Year")
-# =============================================================================
+# Reopening of past year
 def latest_ended_year():
     """The most recent academic year that has been ended, or None."""
     df = db.getDataFromDB(
@@ -203,9 +201,7 @@ def reopen_last_school_year():
     return year, new_year
 
 
-# =============================================================================
-# CLASSES BELONG TO AN ACADEMIC YEAR (not to a quarter)
-# =============================================================================
+# Shows classes from the current academic year
 def roll_over_classes(from_year, to_year):
     """Copy last year's grade x section x teacher combinations into a new year.
 
@@ -233,9 +229,7 @@ def roll_over_classes(from_year, to_year):
     )
 
 
-# =============================================================================
-# QUARTER DATES (configured by hand for every academic year)
-# =============================================================================
+# Set the quarter dates acc to DepEd
 def today_manila():
     return datetime.datetime.now(ZoneInfo("Asia/Manila")).date()
 

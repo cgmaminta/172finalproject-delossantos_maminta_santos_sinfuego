@@ -106,18 +106,10 @@ def login_user(loginbtn, username, password):
         raise PreventUpdate
 
     wrong_msg = 'Incorrect username or password. Please check and try again.'
-
-    # >>> CHANGED: the four results are filled in below and returned ONCE at the
-    # bottom, so this function can never return None by accident.
-    # Order: alert_open, alert_text, userid, next_url
     result = [True, wrong_msg, no_update, no_update]
 
     if username and password:
         encrypted_password = hashlib.sha256(password.encode('utf-8')).hexdigest()
-
-        # Also checks the employee roster: the account must be linked to an
-        # active employee record.
-        # Changed to t.emplo
         sql = """
             SELECT u.user_id, COALESCE(t.employee_active, FALSE) AS active
             FROM users u
@@ -152,9 +144,6 @@ def login_user(loginbtn, username, password):
 
     return result
 
-
-# Optional: hides the error again once the user starts typing.
-# Needs Dash 2.9 or newer for allow_duplicate. Delete this block if you don't want it.
 @app.callback(
     Output('login_alert', 'is_open', allow_duplicate=True),
     Input('login_username', 'value'),

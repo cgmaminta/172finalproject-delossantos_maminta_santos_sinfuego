@@ -17,10 +17,6 @@ from apps.class_profiles.class_profiles_management import get_triggered_componen
 PAGE_PATH = "/student_details/student_details_management"
 
 
-# =============================================================================
-# HELPERS
-# =============================================================================
-
 def clean(value):
     if value is None:
         return None
@@ -87,10 +83,6 @@ def full_name(last, first, middle):
 def is_valid_lrn(text):
     return bool(text) and text.isdigit() and len(text) == 12
 
-
-# =============================================================================
-# PAGE LAYOUT
-# =============================================================================
 
 layout = html.Div(
     [
@@ -250,10 +242,6 @@ layout = html.Div(
     ]
 )
 
-
-# =============================================================================
-# STUDENT LIST
-# =============================================================================
 
 @app.callback(
     Output("sdm_student_list", "children"),
@@ -418,10 +406,6 @@ def load_students(pathname, search, sex_filter, _r1, _r2, userid):
     )
 
 
-# =============================================================================
-# EDIT MODAL + SAVE
-# =============================================================================
-
 @app.callback(
     [
         Output("sdm_modal", "is_open"),
@@ -494,7 +478,7 @@ def manage_edit_modal(
             [lrn],
             ["last_name", "first_name", "middle_name", "birthdate", "sex", "address"],
         )
-        # >>> ADDED: a teacher can only edit students in their own classes
+        # A teacher can only edit students in their own classes
         if not access.can_edit_student(user, lrn):
             page_alert = ("You can only edit students in sections you handle.", "danger", True)
         elif df is None or df.empty:
@@ -523,7 +507,7 @@ def manage_edit_modal(
         if editing_lrn is None:
             raise PreventUpdate
 
-        # >>> ADDED: the real permission check (buttons alone are not security)
+        # Perms check
         if not access.can_edit_student(user, editing_lrn):
             return (
                 False, "", "warning", False,
@@ -614,11 +598,6 @@ def manage_edit_modal(
         *fields, editing_output, refresh_output,
     )
 
-
-# =============================================================================
-# SOFT DELETE
-# =============================================================================
-
 @app.callback(
     [
         Output("sdm_confirm_delete", "displayed"),
@@ -643,7 +622,7 @@ def delete_student(delete_clicks, confirm_clicks, pending_lrn, refresh_value, us
     if trigger_id is None or not triggered or not triggered[0].get("value"):
         raise PreventUpdate
 
-    # >>> ADDED: only the principal can delete a student from the directory
+    # Only the principal can delete a student from the directory
     user = access.get_user(userid)
     if user is None or user["designation"] != "principal":
         raise PreventUpdate

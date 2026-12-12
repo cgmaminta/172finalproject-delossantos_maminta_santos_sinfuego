@@ -43,10 +43,6 @@ GIRLS_REFERENCE = pd.read_excel(
 PATH_PREFIX = "/school_health_records/student_health_records/"
 BACK_PATH = "/school_health_records/health_records_management"
 
-# ---------------------------------------------------------------------------
-# Input limits. Height and weight are numeric(5,2) and BMI is numeric(4,2) in
-# health_record, so every value is kept well inside those limits.
-# ---------------------------------------------------------------------------
 HEIGHT_MIN_CM, HEIGHT_MAX_CM = 50, 250
 WEIGHT_MIN_KG, WEIGHT_MAX_KG = 5, 200
 BMI_MIN, BMI_MAX = 8, 60
@@ -229,10 +225,6 @@ def classify_percentile(z_score):
 
     return category, priority, round(percentile, 2)
 
-
-# -----------------------------------------------------------------------------
-# Input validation (messages are shown inside the modal, never as pop-ups)
-# -----------------------------------------------------------------------------
 
 def message_body(messages):
     """Inline message content: one message as a sentence, several as a list."""

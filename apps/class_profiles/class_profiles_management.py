@@ -10,6 +10,7 @@ from dash.exceptions import PreventUpdate
 from app import app
 from apps import access
 from apps import dbconnect as db
+
 from apps.academic_year import (
     QUARTERS,
     can_reopen_year,
@@ -28,11 +29,6 @@ from apps.academic_year import (
 
 
 PAGE_PATH = "/class_profiles/class_profiles_management"
-
-
-# =============================================================================
-# DATABASE HELPERS
-# =============================================================================
 
 def get_teacher_options():
     sql = """
@@ -71,10 +67,6 @@ def get_triggered_component():
 
     return component_id
 
-
-# =============================================================================
-# PAGE LAYOUT
-# =============================================================================
 
 layout = html.Div(
     [
@@ -163,8 +155,7 @@ layout = html.Div(
             ],
             className="mb-3 g-3",
         ),
-
-        # Class list container.
+        
         # "Add a Class" sits in the card header; year buttons are beside the filter.
         dbc.Card(
             [
@@ -440,10 +431,6 @@ layout = html.Div(
 )
 
 
-# =============================================================================
-# CALLBACK: ACADEMIC-YEAR DROPDOWN
-# =============================================================================
-
 @app.callback(
     [
         Output("class_year_filter", "options"),
@@ -471,11 +458,6 @@ def populate_year_filter(pathname, _year_refresh, current_value):
         value = current_value
 
     return options, value
-
-
-# =============================================================================
-# CALLBACK: YEAR STATUS AND WHICH BUTTONS ARE AVAILABLE
-# =============================================================================
 
 def is_principal(userid):
     user = access.get_user(userid)
@@ -522,8 +504,7 @@ def update_year_controls(selected_year, _year_refresh, userid):
     else:
         end_disabled, hint = False, f"End academic year {current}"
 
-    # >>> CHANGED: Reopen always applies to the most recently ended year, so it no
-    # longer depends on which year is selected in the dropdown.
+    # Reopen always applies to the most recently ended year, so it no longer depends on which year is selected in the dropdown.
     latest_ended = latest_ended_year()
 
     if not principal:
@@ -542,11 +523,6 @@ def update_year_controls(selected_year, _year_refresh, userid):
     can_create_class = access.can_add_class(user)
     return (status, (not can_create_class or ended), end_disabled, hint,
             reopen_disabled, reopen_hint, quarter_button_style)
-
-
-# =============================================================================
-# CALLBACK: END ACADEMIC YEAR (principal only, typed confirmation)
-# =============================================================================
 
 def end_year_summary(year):
     """What the principal is about to do, plus warnings about unfinished business."""
@@ -704,11 +680,6 @@ def end_academic_year(
 def enable_end_year_confirm(typed, expected):
     return not expected or (typed or "").strip() != expected
 
-
-# =============================================================================
-# CALLBACK: REOPEN ACADEMIC YEAR (principal only; undoes "End Academic Year")
-# =============================================================================
-
 @app.callback(
     [
         Output("reopen_year_confirm", "displayed"),
@@ -765,11 +736,6 @@ def reopen_academic_year(open_clicks, confirm_clicks, refresh_value, userid):
 
     raise PreventUpdate
 
-
-# =============================================================================
-# CALLBACK: CREATE / EDIT CLASSES AND DISPLAY THE CLASS LIST
-# Classes belong to an academic year. They have no quarter.
-# =============================================================================
 
 @app.callback(
     [
@@ -1178,11 +1144,6 @@ def manage_class_profiles(
         editing_id_output,
     )
 
-
-# =============================================================================
-# CALLBACK: QUARTER DATES (manual start / end date for each quarter)
-# =============================================================================
-
 QD_START = [f"qd_start_{i}" for i in range(1, len(QUARTERS) + 1)]
 QD_END = [f"qd_end_{i}" for i in range(1, len(QUARTERS) + 1)]
 
@@ -1278,12 +1239,6 @@ def manage_quarter_dates(open_clicks, cancel_clicks, save_clicks, year, *callbac
                 f"Quarter dates for {year} saved.", "success", True)
 
     raise PreventUpdate
-
-
-# =============================================================================
-# CALLBACK: SOFT-DELETE CLASSES
-# (Per-class archive/restore was removed; ending the academic year replaces it.)
-# =============================================================================
 
 @app.callback(
     [

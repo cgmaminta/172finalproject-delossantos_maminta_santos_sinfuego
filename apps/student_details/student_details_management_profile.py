@@ -10,17 +10,13 @@ from app import app
 from apps import dbconnect as db
 from apps.class_profiles.class_profiles_management import get_triggered_component
 from apps.academic_year import is_year_ended
-# >>> ADDED: role-based access
+
 from apps import access
 
 
 PATH_PREFIX = "/student-details/"
 BACK_PATH = "/class_profiles/class_profiles_management"
 
-
-# =============================================================================
-# HELPERS
-# =============================================================================
 
 def parse_class_id(pathname):
     """Extract the class ID from /student-details/<class_id>."""
@@ -97,10 +93,6 @@ def full_name(last, first, middle):
 def is_valid_lrn(text):
     return bool(text) and text.isdigit() and len(text) == 12
 
-
-# =============================================================================
-# PAGE LAYOUT
-# =============================================================================
 
 layout = html.Div(
     [
@@ -305,10 +297,6 @@ layout = html.Div(
 )
 
 
-# =============================================================================
-# CALLBACK: CLASS HEADER
-# =============================================================================
-
 @app.callback(
     [
         Output("sd_class_title", "children"),
@@ -316,7 +304,6 @@ layout = html.Div(
         Output("sd_add_btn", "disabled"),
     ],
     [Input("url", "pathname")],
-    # >>> ADDED
     [State("currentuserid", "data")],
 )
 def load_class_header(pathname, userid):
@@ -324,7 +311,7 @@ def load_class_header(pathname, userid):
     if class_id is None:
         raise PreventUpdate
 
-    # >>> ADDED: a teacher can only open the sections they handle
+    # Teacher can only open the sections they handle
     user = access.get_user(userid)
     if not access.can_view_class(user, class_id):
         return "Access denied", "You can only view sections you handle.", True
@@ -349,23 +336,17 @@ def load_class_header(pathname, userid):
     title = f"Grade {row['grade_level']} - {row['student_section']}"
     meta = f"Teacher: {clean_text(row['teacher_name']) or 'No teacher assigned'}"
 
-    # The page shows no academic year or quarter. The class's year is only used
-    # to stop new enrolments once that academic year has been ended.
+    # The page shows no academic year or quarter. The class's year is only used to stop new enrolments once that academic year has been ended.
     year_ended = is_year_ended(clean_text(row["school_year"]))
     if year_ended:
         meta += " | Academic year ended (students can no longer be added)"
 
-    # >>> ADDED: only the principal or the class's own teacher can add students
+    # Only the principal or the class's own teacher can add students
     can_edit = access.can_edit_class(user, class_id)
     if not can_edit:
         meta += " | View only (you do not handle this section)"
 
     return title, meta, (year_ended or not can_edit)
-
-
-# =============================================================================
-# CALLBACK: STUDENT LIST
-# =============================================================================
 
 @app.callback(
     Output("sd_student_list", "children"),
@@ -384,7 +365,7 @@ def load_student_list(pathname, search, sex_filter, _refresh_save, _refresh_remo
     if class_id is None:
         raise PreventUpdate
 
-    # >>> ADDED: only people allowed to view this class can see its students
+    # Only people allowed to view this class can see its students
     user = access.get_user(userid)
     if not access.can_view_class(user, class_id):
         return dbc.Alert("You can only view sections you handle.", color="danger", className="m-0")
@@ -505,10 +486,6 @@ def load_student_list(pathname, search, sex_filter, _refresh_save, _refresh_remo
     )
 
 
-# =============================================================================
-# CALLBACK: ADD / EDIT STUDENT (MODAL + SAVE)
-# =============================================================================
-
 @app.callback(
     [
         Output("sd_modal", "is_open"),
@@ -546,7 +523,6 @@ def load_student_list(pathname, search, sex_filter, _refresh_save, _refresh_remo
         State("sd_address", "value"),
         State("sd_editing_lrn", "data"),
         State("sd_refresh_save", "data"),
-        # >>> ADDED
         State("currentuserid", "data"),
     ],
     prevent_initial_call=True,
@@ -569,8 +545,7 @@ def manage_student_modal(
     if not triggered or not triggered[0].get("value"):
         raise PreventUpdate
 
-    # >>> ADDED: only the principal or this class's teacher can add / edit students.
-    # (The buttons are already hidden for everyone else; this is the real check.)
+    # Only the principal or this class's teacher can add / edit students.
     user = access.get_user(userid)
     if not access.can_edit_class(user, class_id):
         return (
@@ -581,7 +556,7 @@ def manage_student_modal(
             no_update, no_update,
         )
 
-    # Defaults: change nothing.
+    # Defaults
     modal_open = no_update
     modal_title = no_update
     modal_alert = ("", "warning", False)
@@ -590,14 +565,13 @@ def manage_student_modal(
     editing_output = no_update
     refresh_output = no_update
 
-    # ---------- Add ----------
     if trigger_id == "sd_add_btn":
         modal_open = True
         modal_title = "Add a Student"
         fields = [None] * 7
         editing_output = None
 
-    # ---------- Edit (open) ----------
+    # Edit
     elif isinstance(trigger_id, dict) and trigger_id.get("type") == "sd_edit":
         lrn = int(trigger_id["index"])
         df = db.getDataFromDB(
@@ -628,12 +602,12 @@ def manage_student_modal(
             modal_title = "Edit Student"
             editing_output = lrn          # remember the original LRN
 
-    # ---------- Cancel ----------
+    # Cancel
     elif trigger_id == "sd_cancel_btn":
         modal_open = False
         editing_output = None
 
-    # ---------- Save ----------
+    # Save
     elif trigger_id == "sd_save_btn":
         lrn_text = clean_text(lrn_input)
         last_value = clean_text(last_name)
@@ -710,7 +684,7 @@ def manage_student_modal(
                 else:
                     lrn = new_lrn
 
-                    # Does a student with this LRN already exist?
+                    # Check for existing student w/ LRN
                     df_match = db.getDataFromDB(
                         """
                         SELECT student_lrn, COALESCE(student_delete_ind, FALSE)
@@ -792,11 +766,6 @@ def manage_student_modal(
         editing_output, refresh_output,
     )
 
-
-# =============================================================================
-# CALLBACK: REMOVE STUDENT FROM CLASS (SOFT)
-# =============================================================================
-
 @app.callback(
     [
         Output("sd_confirm_remove", "displayed"),
@@ -810,7 +779,6 @@ def manage_student_modal(
     [
         State("sd_pending_remove_enrolment_id", "data"),
         State("sd_refresh_remove", "data"),
-        # >>> ADDED
         State("currentuserid", "data"),
     ],
     prevent_initial_call=True,
@@ -821,7 +789,7 @@ def remove_student(remove_clicks, confirm_clicks, pending_id, refresh_value, use
     if trigger_id is None or not triggered or not triggered[0].get("value"):
         raise PreventUpdate
 
-    # >>> ADDED: only the principal or the class's own teacher can remove students
+    # Only the principal or the class's own teacher can remove students
     user = access.get_user(userid)
     if trigger_id == "sd_confirm_remove":
         target_id = pending_id

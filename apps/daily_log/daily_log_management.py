@@ -103,12 +103,6 @@ layout = html.Div(
     ]
 )
 
-
-# =============================================================================
-# FILTERS: academic year -> quarter -> date range
-# A quarter is just a date range set in Class Profiles > Quarter Dates.
-# =============================================================================
-
 @app.callback(
     Output('dl_year', 'options'),
     Output('dl_year', 'value'),
@@ -167,11 +161,6 @@ def dl_set_date_range(year, quarter, pathname):
     return (chosen.isoformat(), start.isoformat(), latest.isoformat(),
             chosen.isoformat(), hint)
 
-
-# =============================================================================
-# MEALS: the meal plan for the selected date
-# =============================================================================
-
 @app.callback(
     Output('dl_meals', 'children'),
     Input('dl_date', 'date'),
@@ -225,11 +214,6 @@ def dl_load_meals(log_date, pathname):
         [html.Span('Meals:', className='fw-semibold me-1'), *chips],
         className='d-flex flex-wrap align-items-center gap-2 mb-3',
     )
-
-
-# =============================================================================
-# SUMMARY: present / absent / not recorded counts for the selected date
-# =============================================================================
 
 @app.callback(
     Output('dl_summary', 'children'),
@@ -298,11 +282,6 @@ def dl_load_summary(log_date, _refresh, pathname, year, userid):
         ],
         className='d-inline-flex align-items-center bg-white rounded-3 shadow-sm border py-2 px-1',
     )
-
-
-# =============================================================================
-# LIST: all enrolled students with the status for the selected date
-# =============================================================================
 
 @app.callback(
     Output('dl_list', 'children'),
@@ -461,11 +440,6 @@ def dl_load_list(log_date, _refresh, pathname, year, userid):
         ),
         style={'maxHeight': 'calc(100vh - 360px)', 'minHeight': '240px', 'overflow': 'auto'},
     )
-
-
-# =============================================================================
-# RECORD ATTENDANCE (present or absent for the selected date)
-# =============================================================================
 
 @app.callback(
     Output('dl_alert', 'children'),

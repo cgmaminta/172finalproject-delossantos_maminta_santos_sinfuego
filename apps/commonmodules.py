@@ -12,9 +12,6 @@ def nav_link(label, icon, href, extra=""):
         className=f"sidebar-link {extra}".strip(),
     )
 
-
-# >>> CHANGED: the sidebar is now built per user instead of being one fixed navbar.
-# Each tuple is (module key, label, icon, link). The module keys match access.py.
 MENU = [
     ("home", "Home", "house-fill", "/home"),
     ("class_profiles", "Class Profiles", "people", "/class_profiles/class_profiles_management"),

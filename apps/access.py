@@ -20,7 +20,7 @@ DESIGNATIONS = {
     'coordinator': 'Program Coordinator',
 }
 
-# >>> ADDED: False = a teacher only sees the sections they handle.
+# False = a teacher only sees the sections they handle.
 # True = a teacher can VIEW every section (class list and class pages),
 # but can still only EDIT their own.
 TEACHERS_VIEW_ALL_SECTIONS = False
@@ -42,7 +42,6 @@ def get_module(pathname):
         return 'class_profiles'
     elif pathname.startswith('/student-details/'):
         return 'student_details'
-    # >>> ADDED: the Student Directory page (student_details_management.py)
     elif pathname.startswith('/student_details/'):
         return 'student_details'
     elif pathname.startswith('/daily_log/'):
@@ -128,7 +127,7 @@ def can_edit_class(user, class_id):
     return False
 
 
-# >>> ADDED: helpers used by the class, student and daily log pages
+# Helpers used by the class, student and daily log pages
 
 def can_view_class(user, class_id):
     # Who may open a class page
@@ -142,10 +141,6 @@ def can_view_class(user, class_id):
 
 
 def scope_employee_id(user):
-    # For SQL filters on class lists:   AND (%s IS NULL OR sc.employee_id = %s)
-    # None  = no filter (sees every section)
-    # id    = only the sections of that employee
-    # -1    = sees nothing
     if user is None:
         return -1
     if user['designation'] in ('principal', 'nurse', 'coordinator'):
@@ -156,8 +151,6 @@ def scope_employee_id(user):
 
 
 def own_employee_id(user):
-    # Same idea, but ignores TEACHERS_VIEW_ALL_SECTIONS.
-    # Used by the Student Directory, which only lists a teacher's own students.
     if user is None:
         return -1
     if user['designation'] in ('principal', 'nurse', 'coordinator'):

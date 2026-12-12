@@ -1,17 +1,4 @@
-"""Reports module.  Save as  apps/reports/report.py
 
-Five reports for the School Feeding Program:
-  1. Active / Inactive Beneficiaries
-  2. High-Priority Beneficiaries
-  3. Progress Report (weight, height, BMI, Z-score)
-  4. Daily Feeding Attendance
-  5. Absenteeism Report
-
-Every report has the same filters (school year, grade level and, for the
-date-based reports, a quarter), a "summary by year level" table, a detail
-table and a CSV export. Classes belong to a school year only; a quarter is just
-a date range (set in Class Profiles > Quarter Dates) that fills in the Period.
-"""
 import datetime
 
 import dash_bootstrap_components as dbc
@@ -42,9 +29,6 @@ from apps.school_health_records.student_health_records import (
 PATH = "/reports/report"
 MAX_ROWS_SHOWN = 500          # the screen shows this many rows; the CSV has all of them
 
-# ---------------------------------------------------------------------------
-# Rules you can tune
-# ---------------------------------------------------------------------------
 # Progress report: the WHO "normal" band is P15 to P85, i.e. |Z| <= 1.036.
 # A student counts as Improving / Declining when the distance from that band
 # changes by at least Z_CHANGE; anything smaller is Stable.
@@ -104,10 +88,6 @@ def stacked_by_grade(summary, cols, title):
     fig.update_layout(barmode="stack")
     return style_fig(fig, title)
 
-
-# ---------------------------------------------------------------------------
-# Small helpers
-# ---------------------------------------------------------------------------
 def clean_text(value):
     if value is None:
         return None
@@ -171,10 +151,6 @@ def rate_column(summary, present_col, absent_col, out_col="Attendance Rate"):
     summary[out_col] = rate.map(fmt_pct)
     return summary
 
-
-# ---------------------------------------------------------------------------
-# Shared SQL
-# ---------------------------------------------------------------------------
 BASE_FROM = """
     FROM program_enrolment pe
     JOIN student s ON s.student_lrn = pe.student_lrn
@@ -215,10 +191,6 @@ def add_identity(df):
     df["LRN"] = df["lrn"].astype(int).astype(str)
     return df
 
-
-# ---------------------------------------------------------------------------
-# Latest assessment per active student (used by reports 1 and 2)
-# ---------------------------------------------------------------------------
 def latest_assessments(f):
     """Active students with their most recent health record inside the period (if any)."""
     where, params = scope(f)

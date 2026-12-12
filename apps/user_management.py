@@ -359,10 +359,6 @@ layout = html.Div([
 ])
 
 
-# =============================================================================
-# RENDER TABLE AND APPLY FILTERS
-# =============================================================================
-
 @app.callback(
     Output("er_table", "children"),
     [
@@ -484,9 +480,7 @@ def employee_add_button_visibility(pathname, userid):
     return {}
 
 
-# =============================================================================
-# ADD EMPLOYEE MODAL AND INSERT
-# =============================================================================
+# Adding an employee
 
 @app.callback(
     [
@@ -570,9 +564,7 @@ def manage_add_employee(open_clicks, cancel_clicks, add_clicks, is_open, userid,
             f"Employee added. Registration Code: {code}", "success", True)
 
 
-# =============================================================================
-# OPEN/CLOSE EDIT MODAL ONLY ON A REAL EDIT BUTTON CLICK
-# =============================================================================
+# Edit modal 
 
 @app.callback(
     [
@@ -616,9 +608,7 @@ def manage_edit_modal(edit_clicks, cancel_clicks, userid):
     )
 
 
-# =============================================================================
-# SAVE EMPLOYEE INFORMATION / EMPLOYMENT STATUS
-# =============================================================================
+# Saving employee info
 
 @app.callback(
     [

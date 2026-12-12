@@ -1,10 +1,4 @@
-"""Health Records Management.
 
-One page, one list. Pick a school year and a quarter (filter or the
-previous/next buttons) and the list shows every class of that year with its
-priority counts for that quarter. A quarter is simply a date range that is set
-in Class Profiles > Quarter Dates, so nothing here depends on fixed dates.
-"""
 from urllib.parse import parse_qs, urlparse
 
 import dash_bootstrap_components as dbc
@@ -124,10 +118,6 @@ def load_years(pathname, search, current):
         year = get_current_school_year()
     return options, year
 
-
-# -----------------------------------------------------------------------------
-# Quarter dropdown + previous / next buttons
-# -----------------------------------------------------------------------------
 @app.callback(
     Output("pem_quarter", "options"),
     Output("pem_quarter", "value"),
@@ -175,10 +165,6 @@ def toggle_nav(quarter):
     index = QUARTERS.index(quarter)
     return index == 0, index == len(QUARTERS) - 1
 
-
-# -----------------------------------------------------------------------------
-# The class list for the chosen year + quarter
-# -----------------------------------------------------------------------------
 @app.callback(
     Output("pem_cycle_list", "children"),
     Output("pem_notice", "children"),
