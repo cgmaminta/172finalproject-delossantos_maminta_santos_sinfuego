@@ -6,7 +6,6 @@ from dash.exceptions import PreventUpdate
 
 from app import app
 from apps import dbconnect as db
-from apps import access
 
 
 # ---------------------------------------------------------------------------
@@ -171,7 +170,7 @@ def _get_week_rows(week_start):
     try:
         cur = conn.cursor()
         rows = []
-        for offset in range(7):
+        for offset in range(5):
             service_date = week_start + timedelta(days=offset)
             cur.execute(
                 """
@@ -443,8 +442,8 @@ def _delete_meal(meal_id):
 # Layout
 # ---------------------------------------------------------------------------
 
-def _day_panel(service_date, meals, edit_mode=False, can_edit=True):
-    """Render one daily card; teachers receive a read-only version."""
+def _day_panel(service_date, meals, edit_mode=False):
+    """Render one daily card with Add Meal and optional assignment editing."""
     category_blocks = []
     for category in CATEGORIES:
         meal = meals.get(category)
@@ -466,7 +465,7 @@ def _day_panel(service_date, meals, edit_mode=False, can_edit=True):
                         "Change meal",
                         id={"type": "mp_edit_assigned_meal", "date": service_date.isoformat(), "category": category},
                         color="danger", outline=True, size="sm", className="mt-2",
-                        style={"display": "inline-block" if can_edit and edit_mode and meal else "none"},
+                        style={"display": "inline-block" if edit_mode and meal else "none"},
                     ),
                 ],
                 className="py-2",
@@ -496,13 +495,11 @@ def _day_panel(service_date, meals, edit_mode=False, can_edit=True):
                         "Add Meal",
                         id={"type": "mp_add_meal_day", "date": service_date.isoformat()},
                         color="primary", outline=True, size="sm", className="w-100 mt-3",
-                        style={"display": "block" if can_edit else "none"},
                     ),
                     dbc.Button(
                         "Done Editing" if edit_mode else "Edit Plan",
                         id={"type": "mp_toggle_plan_edit", "date": service_date.isoformat()},
                         color="danger", outline=False, size="sm", className="w-100 mt-2",
-                        style={"display": "block" if can_edit else "none"},
                     ),
                 ],
                 style={"padding": "0.65rem 0.75rem"},
@@ -519,7 +516,7 @@ layout = html.Div(
         dcc.Store(id="mp_selected_date", data=date.today().isoformat()),
         dcc.Store(id="mp_modal_context", data={}),
         dcc.Store(id="mp_refresh", data=0),
-        dcc.Store(id="mp_plan_edit_mode", data=False),
+        dcc.Store(id="mp_plan_edit_mode", data=[]),
         html.Div(
             [
                 html.H2("Meal Plans", className="fw-bold mb-1",
@@ -532,7 +529,6 @@ layout = html.Div(
             ],
             className="mb-3",
         ),
-        html.Div(id="mp_access_notice", className="mb-3"),
         dcc.Tabs(
             id="mp_tabs",
             value="plan",
@@ -581,7 +577,7 @@ layout = html.Div(
                     id="mp_week_content",
                     style={
                         "display": "grid",
-                        "gridTemplateColumns": "repeat(7, minmax(0, 1fr))",
+                        "gridTemplateColumns": "repeat(5, minmax(0, 1fr))",
                         "gap": "0.75rem",
                         "alignItems": "stretch",
                         "width": "100%",
@@ -635,7 +631,7 @@ layout = html.Div(
                             id="mp_meal_mode",
                             options=[
                                 {"label": "Select an existing meal", "value": "existing"},
-                                {"label": "Create a new meal", "value": "new"},
+                                {"label": "Create / edit meal details", "value": "new"},
                             ],
                             value="existing",
                             inline=False,
@@ -740,17 +736,18 @@ def navigate_week(previous, next_week, new_week, picked_date, selected_date):
     Input("mp_selected_date", "data"),
     Input("mp_refresh", "data"),
     Input("mp_plan_edit_mode", "data"),
-    State("currentuserid", "data"),
 )
-def render_week(selected_date, refresh, edit_mode, userid):
+def render_week(selected_date, refresh, edit_mode):
     selected = date.fromisoformat(selected_date) if selected_date else date.today()
     week_start = selected - timedelta(days=selected.weekday())
-    week_end = week_start + timedelta(days=6)
+    week_end = week_start + timedelta(days=4)
     try:
-        user = access.get_user(userid)
-        can_edit = user is not None and user.get("designation") != "teacher"
         days = _get_week_rows(week_start)
-        panels = [_day_panel(day, meals, edit_mode, can_edit) for day, meals in days]
+        editing_dates = set(edit_mode or [])
+        panels = [
+            _day_panel(day, meals, day.isoformat() in editing_dates)
+            for day, meals in days
+        ]
         return f"Week of {week_start.strftime('%B %d')} – {week_end.strftime('%B %d, %Y')}", panels
     except Exception as exc:
         return "Weekly meal plan", dbc.Alert(f"Could not load meal plans: {exc}", color="danger")
@@ -760,16 +757,25 @@ def render_week(selected_date, refresh, edit_mode, userid):
     Output("mp_plan_edit_mode", "data"),
     Input({"type": "mp_toggle_plan_edit", "date": ALL}, "n_clicks"),
     State("mp_plan_edit_mode", "data"),
-    State("currentuserid", "data"),
     prevent_initial_call=True,
 )
-def toggle_plan_edit_mode(n_clicks, edit_mode, userid):
+def toggle_plan_edit_mode(n_clicks, edit_mode):
+    triggered = callback_context.triggered_id
+    if not isinstance(triggered, dict) or triggered.get("type") != "mp_toggle_plan_edit":
+        raise PreventUpdate
     if not any(n_clicks or []):
         raise PreventUpdate
-    user = access.get_user(userid)
-    if user is None or user.get("designation") == "teacher":
+
+    service_date = triggered.get("date")
+    if not service_date:
         raise PreventUpdate
-    return not bool(edit_mode)
+
+    editing_dates = set(edit_mode or [])
+    if service_date in editing_dates:
+        editing_dates.remove(service_date)
+    else:
+        editing_dates.add(service_date)
+    return sorted(editing_dates)
 
 
 @app.callback(
@@ -795,24 +801,19 @@ def toggle_plan_edit_mode(n_clicks, edit_mode, userid):
     Input({"type": "mp_edit_assigned_meal", "date": ALL, "category": ALL}, "n_clicks"),
     Input({"type": "mp_edit_catalog_meal", "meal_id": ALL}, "n_clicks"),
     State("mp_selected_date", "data"),
-    State("currentuserid", "data"),
     prevent_initial_call=True,
 )
 def open_or_close_modal(add_day_clicks, catalog_click, cancel_click, delete_click,
-                        edit_assignment_clicks, edit_catalog_clicks, selected_date, userid):
+                        edit_assignment_clicks, edit_catalog_clicks, selected_date):
     triggered = callback_context.triggered_id
 
     hidden_delete = {"display": "none"}
     visible_delete = {"display": "inline-block"}
 
     if triggered == "mp_modal_delete":
+        context = callback_context.states.get("mp_modal_context.data")
         # The delete action is handled in its own callback below.
         raise PreventUpdate
-
-    if triggered != "mp_modal_cancel":
-        user = access.get_user(userid)
-        if user is None or user.get("designation") == "teacher":
-            raise PreventUpdate
 
     if triggered == "mp_modal_cancel":
         if not cancel_click:
@@ -859,9 +860,14 @@ def open_or_close_modal(add_day_clicks, catalog_click, cancel_click, delete_clic
             # Determine the currently assigned meal for this category.
             day_meals = _get_week_rows(date.fromisoformat(service_date))[0][1]
             current_meal = day_meals.get(category, {}).get("meal_id")
-            return (True, context, f"Change the {category} meal for {date.fromisoformat(service_date).strftime('%A, %B %d, %Y')}.",
+            if not current_meal:
+                raise ValueError("No meal is currently assigned to this category.")
+            meal_details, current_allergens = _get_meal_details(current_meal)
+            return (True, {**context, "meal_id": current_meal},
+                    f"Choose another catalog meal or edit the details of the assigned {category} meal.",
                     options, current_meal, [{"label": category, "value": category}], category,
-                    None, "existing", None, None, [], "Edit Plan Meal", "", visible_delete)
+                    meal_details[2], "existing", meal_details[1], meal_details[3], current_allergens,
+                    "Edit Plan Meal", "", visible_delete)
         except Exception as exc:
             return (False, no_update, no_update, no_update, no_update, no_update,
                     no_update, no_update, no_update, no_update, no_update, no_update,
@@ -919,6 +925,8 @@ def load_category_meals(category, context):
     if (context or {}).get("mode") != "plan" or not category:
         return []
     try:
+        # The Meals tab and Plan tab use the same active meal catalog query.
+        # Only meals belonging to the selected category are offered.
         meals = _get_active_meals(category)
         return [
             {"label": f"{meal[1]} · {meal[3]:g} kcal", "value": meal[0]}
@@ -955,16 +963,12 @@ def load_allergen_options(is_open):
     State("mp_new_meal_calories", "value"),
     State("mp_new_meal_allergens", "value"),
     State("mp_refresh", "data"),
-    State("currentuserid", "data"),
     prevent_initial_call=True,
 )
 def save_meal(n_clicks, context, mode, existing_meal, meal_name,
-              new_category, plan_category, calories, allergen_ids, refresh, userid):
+              new_category, plan_category, calories, allergen_ids, refresh):
     if not n_clicks:
         raise PreventUpdate
-    user = access.get_user(userid)
-    if user is None or user.get("designation") == "teacher":
-        return False, no_update, dbc.Alert("You have view-only access to meal plans.", color="warning")
     if not context:
         return True, no_update, dbc.Alert("The meal form context is missing. Close and reopen the form.", color="danger")
     if context.get("mode") == "plan":
@@ -977,6 +981,10 @@ def save_meal(n_clicks, context, mode, existing_meal, meal_name,
     try:
         if context.get("mode") == "catalog_edit":
             _update_meal(context["meal_id"], meal_name, category, calories, allergen_ids)
+        elif context.get("mode") == "plan" and context.get("editing") and mode == "new":
+            # Editing details updates the existing catalog meal itself, while
+            # keeping its current day/category assignment intact.
+            _update_meal(context["meal_id"], meal_name, category, calories, allergen_ids)
         else:
             _save_meal_and_assignment(
                 context, mode, existing_meal, meal_name, category, calories, allergen_ids
@@ -987,47 +995,13 @@ def save_meal(n_clicks, context, mode, existing_meal, meal_name,
 
 
 @app.callback(
-    Output("mp_access_notice", "children"),
-    Input("currentuserid", "data"),
-)
-def show_meal_plan_access_notice(userid):
-    user = access.get_user(userid)
-    if user is not None and user.get("designation") == "teacher":
-        return dbc.Alert(
-            [
-                html.I(className="fas fa-eye me-2"),
-                html.Strong("View-only access. "),
-                "You do not have editing access to this module. You can view the weekly meal plans and meal catalog, but you cannot add, edit, or delete records.",
-            ],
-            color="info",
-            className="mb-0",
-            style={"border": "1px solid #B6DCE8", "borderRadius": "0.6rem"},
-        )
-    return None
-
-
-@app.callback(
-    Output("mp_catalog_add", "style"),
-    Input("currentuserid", "data"),
-)
-def set_catalog_add_visibility(userid):
-    user = access.get_user(userid)
-    if user is None or user.get("designation") == "teacher":
-        return {"display": "none"}
-    return {"display": "inline-block"}
-
-
-@app.callback(
     Output("mp_catalog_table", "children"),
     Input("mp_meal_search", "value"),
     Input("mp_meal_category_filter", "value"),
     Input("mp_refresh", "data"),
-    State("currentuserid", "data"),
 )
-def render_catalog(search_text, category_filter, refresh, userid):
+def render_catalog(search_text, category_filter, refresh):
     try:
-        user = access.get_user(userid)
-        can_edit = user is not None and user.get("designation") != "teacher"
         meals = _get_active_meals(category_filter)
         needle = (search_text or "").strip().lower()
         if needle:
@@ -1042,7 +1016,7 @@ def render_catalog(search_text, category_filter, refresh, userid):
                         html.Div("Category"),
                         html.Div("Calories / Serving"),
                         html.Div("Possible Allergens"),
-                        html.Div("Action" if can_edit else ""),
+                        html.Div("Action"),
                     ],
                     className="mp-catalog-grid mp-catalog-header-grid",
                 ),
@@ -1077,7 +1051,7 @@ def render_catalog(search_text, category_filter, refresh, userid):
                                             id={"type": "mp_delete_meal", "meal_id": meal_id},
                                             color="danger", outline=False, size="sm",
                                         ),
-                                    ] if can_edit else ""
+                                    ]
                                 ),
                             ],
                             className="mp-catalog-grid mp-catalog-row-grid",
@@ -1101,15 +1075,11 @@ def render_catalog(search_text, category_filter, refresh, userid):
     Input("mp_modal_delete", "n_clicks"),
     State("mp_modal_context", "data"),
     State("mp_refresh", "data"),
-    State("currentuserid", "data"),
     prevent_initial_call=True,
 )
-def delete_from_modal(n_clicks, context, refresh, userid):
+def delete_from_modal(n_clicks, context, refresh):
     if not n_clicks or not context:
         raise PreventUpdate
-    user = access.get_user(userid)
-    if user is None or user.get("designation") == "teacher":
-        return False, no_update, dbc.Alert("You have view-only access to meal plans.", color="warning"), {"display": "none"}
     try:
         if context.get("mode") == "plan" and context.get("editing"):
             _remove_meal_from_plan(context["date"], context["category"])
@@ -1126,15 +1096,11 @@ def delete_from_modal(n_clicks, context, refresh, userid):
     Output("mp_refresh", "data", allow_duplicate=True),
     Input({"type": "mp_delete_meal", "meal_id": ALL}, "n_clicks"),
     State("mp_refresh", "data"),
-    State("currentuserid", "data"),
     prevent_initial_call=True,
 )
-def delete_meal(clicks, refresh, userid):
+def delete_meal(clicks, refresh):
     triggered = callback_context.triggered_id
     if not isinstance(triggered, dict) or not any(clicks or []):
-        raise PreventUpdate
-    user = access.get_user(userid)
-    if user is None or user.get("designation") == "teacher":
         raise PreventUpdate
     try:
         _delete_meal(triggered["meal_id"])
