@@ -1,4 +1,3 @@
-
 import datetime
 
 import dash_bootstrap_components as dbc
@@ -660,6 +659,263 @@ def report_absent(f):
 # ---------------------------------------------------------------------------
 # OVERVIEW: quarter-by-quarter statistics for the school year
 # ---------------------------------------------------------------------------
+# ---------------------------------------------------------------------------
+# OVERVIEW INSIGHTS: plain-language readings of the three overview graphs
+# ---------------------------------------------------------------------------
+def _trend(values, tol):
+    """'up' / 'down' / 'flat', comparing the last value with the first."""
+    if len(values) < 2:
+        return None
+    diff = values[-1] - values[0]
+    if abs(diff) <= tol:
+        return "flat"
+    return "up" if diff > 0 else "down"
+
+
+def _steady(values, direction):
+    """True when every quarter moves the same way (no zig-zag)."""
+    pairs = list(zip(values, values[1:]))
+    if direction == "up":
+        return all(b >= a for a, b in pairs)
+    if direction == "down":
+        return all(b <= a for a, b in pairs)
+    return False
+
+
+COVERAGE_MIN = 70   # % of enrolled students assessed for a quarter to be compared
+
+
+def overview_insights(data, min_rate=DEFAULT_MIN_RATE):
+    """Rule-based insights for the Overview graphs.
+
+    Returns {"priority": [...], "beneficiaries": [...], "attendance": [...],
+    "overall": [...]}; each item is (level, text) with level one of
+    success / info / warning / danger.  "overall" reads attendance and
+    beneficiaries together to judge whether the feeding program is working.
+    """
+    out = {"priority": [], "beneficiaries": [], "attendance": [], "overall": []}
+
+    def add(key, level, text):
+        out[key].append((level, text))
+
+    rates_all = pd.to_numeric(data["rate"], errors="coerce")
+    data = data.copy()
+    data["coverage"] = data["Assessed"] / data["Enrolled"].where(data["Enrolled"] > 0) * 100
+    assessed = data[data["Assessed"] > 0].reset_index(drop=True)
+    # Trends only compare quarters where most students were assessed. A quarter with few
+    # assessments shows a tiny High/Low count simply because most students are unassessed.
+    solid = assessed[assessed["coverage"] >= COVERAGE_MIN].reset_index(drop=True)
+    thin = assessed[assessed["coverage"] < COVERAGE_MIN]
+    thin_text = ", ".join(
+        f"{r['Quarter']} ({int(r['Assessed'])} of {int(r['Enrolled'])} assessed)"
+        for _, r in thin.iterrows())
+    attended = data[rates_all.notna()].reset_index(drop=True)
+    attended_rates = rates_all[rates_all.notna()].tolist()
+    ben_trend = None
+    att_trend = None
+
+    # ---- Graph 1: priority level by quarter -------------------------------
+    # Quarters that have not started yet are left out of the priority insights.
+    enrolled = data[data["started"] & (data["Enrolled"] > 0)].reset_index(drop=True)
+    if enrolled.empty:
+        add("priority", "info", "No enrolled students were found in the quarters so far.")
+    else:
+        last = enrolled.iloc[-1]
+        missing = last["Not assessed"] / last["Enrolled"] * 100
+        if missing >= 25:
+            add("priority", "warning",
+                f"{int(last['Not assessed'])} of {int(last['Enrolled'])} enrolled students "
+                f"({missing:.0f}%) have no assessment in {last['Quarter']}. The counts may "
+                "understate how many students need help.")
+        elif missing >= 10:
+            add("priority", "info",
+                f"{missing:.0f}% of enrolled students are not yet assessed in {last['Quarter']}.")
+        else:
+            add("priority", "success",
+                f"Assessment coverage is good in {last['Quarter']}: "
+                f"{100 - missing:.0f}% of enrolled students were assessed.")
+
+        if len(enrolled) >= 2:
+            e0, e1 = int(enrolled["Enrolled"].iloc[0]), int(enrolled["Enrolled"].iloc[-1])
+            if e0 > 0 and abs(e1 - e0) / e0 >= 0.10:
+                add("priority", "info",
+                    f"Enrolment changed from {e0} ({enrolled['Quarter'].iloc[0]}) to {e1} "
+                    f"({enrolled['Quarter'].iloc[-1]}), so compare shares, not only counts.")
+
+    if len(solid) >= 2:
+        low = [l / a * 100 for l, a in zip(solid["Low"], solid["Assessed"])]
+        move = (f"{low[0]:.1f}% in {solid['Quarter'].iloc[0]} to "
+                f"{low[-1]:.1f}% in {solid['Quarter'].iloc[-1]}")
+        direction = _trend(low, 3.0)
+        if direction == "up":
+            add("priority", "success",
+                f"The share of students in the Low priority group (healthy range) grew from {move}.")
+        elif direction == "down":
+            add("priority", "warning",
+                f"The share of students in the Low priority group (healthy range) shrank from {move}.")
+        else:
+            add("priority", "info",
+                f"The share of students in the Low priority group stayed steady "
+                f"(about {low[-1]:.0f}%).")
+    elif assessed.empty:
+        add("priority", "info", "No assessments were recorded in these quarters.")
+    else:
+        add("priority", "info",
+            "The Low priority share is not compared across quarters yet. A comparison needs "
+            f"at least two quarters where {COVERAGE_MIN}% or more of the students were assessed.")
+    if not thin.empty:
+        add("priority", "info",
+            f"Left out of comparisons because too few students were assessed: {thin_text}.")
+
+    # ---- Graph 2: beneficiaries (High priority) by quarter ----------------
+    if len(solid) >= 2:
+        high = [int(h) for h in solid["High"]]
+        share = [h / a * 100 for h, a in zip(solid["High"], solid["Assessed"])]
+        quarters = solid["Quarter"].tolist()
+        ben_trend = _trend(high, max(1, round(0.05 * high[0])))
+        move = (f"{high[0]} ({share[0]:.1f}% of assessed) in {quarters[0]} to "
+                f"{high[-1]} ({share[-1]:.1f}%) in {quarters[-1]}")
+        if ben_trend == "up":
+            how = "rose steadily" if _steady(high, "up") else "rose"
+            add("beneficiaries", "warning",
+                f"Beneficiaries {how} from {move}. More students are in the High priority "
+                "group, so the need for feeding is growing.")
+        elif ben_trend == "down":
+            how = "fell steadily" if _steady(high, "down") else "fell"
+            add("beneficiaries", "success",
+                f"Beneficiaries {how} from {move}. Fewer students are in the High priority group.")
+        else:
+            add("beneficiaries", "info",
+                f"Beneficiaries stayed about the same, {move}.")
+
+        share_trend = _trend(share, 1.0)
+        if (ben_trend == "up" and share_trend == "down") or (ben_trend == "down" and share_trend == "up"):
+            add("beneficiaries", "info",
+                "The count and the share move in opposite directions because the number of "
+                f"assessed students changed ({int(solid['Assessed'].iloc[0])} to "
+                f"{int(solid['Assessed'].iloc[-1])}). Read the % together with the count.")
+
+        if len(high) >= 3:
+            peak = max(range(len(high)), key=lambda i: high[i])
+            if 0 < peak < len(high) - 1:
+                add("beneficiaries", "info",
+                    f"The peak was {quarters[peak]} with {high[peak]} beneficiaries.")
+    elif assessed.empty:
+        add("beneficiaries", "info", "No assessed students yet, so there are no beneficiaries to count.")
+    else:
+        add("beneficiaries", "info",
+            "Beneficiary counts are not compared across quarters yet. A trend needs at least "
+            f"two quarters where {COVERAGE_MIN}% or more of the students were assessed.")
+    if not thin.empty:
+        add("beneficiaries", "info",
+            f"Not counted in the trend because too few students were assessed: {thin_text}. "
+            "Students who were not assessed cannot be counted as beneficiaries.")
+
+    # ---- Graph 3: beneficiary attendance by quarter -----------------------
+    if attended.empty:
+        add("attendance", "info",
+            "No feeding attendance was logged for beneficiaries in these quarters.")
+    else:
+        if len(attended) >= 2:
+            att_trend = _trend(attended_rates, 1.0)
+            move = (f"{attended_rates[0]:.1f}% in {attended['Quarter'].iloc[0]} to "
+                    f"{attended_rates[-1]:.1f}% in {attended['Quarter'].iloc[-1]}")
+            if att_trend == "up":
+                how = "rose steadily" if _steady(attended_rates, "up") else "rose"
+                add("attendance", "success",
+                    f"Attendance {how} from {move}. Beneficiaries are receiving more of their meals.")
+            elif att_trend == "down":
+                level = "danger" if attended_rates[0] - attended_rates[-1] >= 5 else "warning"
+                how = "fell steadily" if _steady(attended_rates, "down") else "fell"
+                add("attendance", level,
+                    f"Attendance {how} from {move}. More beneficiaries are missing meals, "
+                    "so follow up on the students who are absent.")
+            else:
+                add("attendance", "info",
+                    f"Attendance stayed steady at about {attended_rates[-1]:.1f}%.")
+        else:
+            add("attendance", "info",
+                f"Only {attended['Quarter'].iloc[0]} has attendance logs "
+                f"({attended_rates[0]:.1f}%), so there is no trend yet.")
+
+        below = [(q, r) for q, r in zip(attended["Quarter"], attended_rates) if r < min_rate]
+        if below:
+            add("attendance", "warning",
+                f"Attendance was below the {min_rate:g}% target in "
+                + ", ".join(f"{q} ({r:.1f}%)" for q, r in below) + ".")
+        else:
+            add("attendance", "success", f"Every quarter is at or above the {min_rate:g}% target.")
+
+        last = attended.iloc[-1]
+        missed = int(last["Absent"])
+        if missed > 0:
+            add("attendance", "info",
+                f"In {last['Quarter']}, {missed} of {missed + int(last['Meals Received'])} "
+                "beneficiary meal records were missed.")
+
+    # ---- Overall: attendance read together with beneficiaries -------------
+    readings = {
+        ("up", "up"): ("danger",
+            "Attendance is rising, yet the number of beneficiaries is also rising. Students are "
+            "getting more of their meals but more of them are still High priority, which suggests "
+            "the feeding program may not be effective on its own. Check meal portions and "
+            "nutrition content, whether the newly flagged students are new to the program, and "
+            "causes outside feeding such as health or home conditions."),
+        ("up", "flat"): ("warning",
+            "Attendance is rising but beneficiaries are not decreasing. Students are eating, yet "
+            "few are leaving the High priority group. Review meal quality and give it another "
+            "quarter."),
+        ("up", "down"): ("success",
+            "Attendance is rising and beneficiaries are falling. This is the pattern expected "
+            "when the feeding program is working."),
+        ("flat", "up"): ("warning",
+            "Attendance is steady while beneficiaries are increasing. Attendance alone does not "
+            "explain the rise, so look at new students entering the program and at meal quality."),
+        ("flat", "flat"): ("info",
+            "Attendance and beneficiary numbers are both steady. The program is holding its "
+            "ground but is not yet reducing the number of High priority students."),
+        ("flat", "down"): ("success",
+            "Beneficiaries are falling while attendance stays steady, a good sign. Keep "
+            "attendance up to protect the gain."),
+        ("down", "up"): ("danger",
+            "Attendance is falling while beneficiaries are rising. Missed meals may be why "
+            "nutrition is getting worse. Prioritize follow-up with students who miss feeding days."),
+        ("down", "flat"): ("warning",
+            "Attendance is falling and beneficiaries are not decreasing. Falling participation "
+            "could stall progress, so work on getting students back to the feeding sessions."),
+        ("down", "down"): ("info",
+            "Beneficiaries are falling even though attendance is dropping. The improvement may "
+            "come from other factors (home, health, students transferring or leaving the group) "
+            "rather than the feeding program, so verify before crediting it."),
+    }
+    if att_trend is None or ben_trend is None:
+        add("overall", "info",
+            "Judging the program needs at least two quarters where most students were assessed "
+            "and beneficiaries have feeding attendance logs. Keep assessing and logging.")
+    else:
+        level, text = readings[(att_trend, ben_trend)]
+        add("overall", level, text)
+        add("overall", "info",
+            "This is an automatic reading of the first and latest quarters shown. It points to "
+            "what to check and is not proof: each quarter uses a different group of beneficiaries, "
+            "and nutrition is also affected by things outside the feeding program.")
+    return out
+
+
+INSIGHT_ICONS = {
+    "success": "bi-check-circle-fill", "info": "bi-info-circle-fill",
+    "warning": "bi-exclamation-triangle-fill", "danger": "bi-x-octagon-fill",
+}
+
+
+def insight_list(items):
+    return html.Div([
+        html.Div([html.I(className=f"bi {INSIGHT_ICONS[level]} text-{level} me-2"), text],
+                 className="small mb-2")
+        for level, text in items
+    ])
+
+
 def report_dashboard(f):
     """Every quarter of the school year side by side (ignores the Period filter).
     Each quarter uses students' latest assessment inside its own dates; attendance
@@ -713,6 +969,7 @@ def report_dashboard(f):
             "Feeding Days": int(sub["log_date"].nunique()),
             "Meals Received": received, "Absent": absent,
             "rate": pct(received, received + absent),
+            "started": start <= datetime.date.today(),
         })
 
     data = pd.DataFrame(rows)
@@ -762,9 +1019,10 @@ def report_dashboard(f):
             "function as Health Records Management. Attendance counts only High-priority "
             "enrollments for that quarter. Quarters without dates are not shown; set them in "
             "Class Profiles > Quarter Dates.")
+    insights = overview_insights(data, f["min_rate"])
     return {"kind": "dashboard", "detail": summary, "summary": summary, "stats": stats,
             "figures": [fig_priority, fig_bens, fig_att], "title": "By quarter",
-            "badges": [], "note": note}
+            "insights": insights, "badges": [], "note": note}
 
 
 BUILDERS = {
@@ -813,12 +1071,24 @@ def render_table(df, badge_cols=(), limit=None):
 
 
 def render_dashboard(result):
+    insights = result["insights"]
+    keys = ["priority", "beneficiaries", "attendance"]
     return html.Div([
         stat_strip(result["stats"]),
+        dbc.Card(dbc.CardBody([
+                            html.H5("Feeding Program Effectiveness", className="fw-bold mb-1"),
+                            html.Div("Based on attendance and beneficiary trends altogether.",
+                                     className="text-muted small mb-2"),
+                            insight_list(insights["overall"]),
+                        ]), className="app-card mt-3"),
         dbc.Row([
-            dbc.Col(dbc.Card(dbc.CardBody(dcc.Graph(figure=fig, config={"displayModeBar": False})),
-                             className="app-card h-100"), lg=4)
-            for fig in result["figures"]
+            dbc.Col(dbc.Card(dbc.CardBody([
+                dcc.Graph(figure=fig, config={"displayModeBar": False}),
+                html.Hr(className="my-2"),
+                html.Div("Insights", className="small fw-bold text-uppercase text-muted mb-2"),
+                insight_list(insights[key]),
+            ]), className="app-card h-100"), lg=4)
+            for fig, key in zip(result["figures"], keys)
         ], className="g-3 mt-1"),
         dbc.Card(dbc.CardBody([
             html.H5(result["title"], className="fw-bold mb-1"),
